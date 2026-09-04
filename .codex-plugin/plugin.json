@@ -1,0 +1,29 @@
+{
+  "name": "remote-device-agent",
+  "version": "0.1.0+codex.20260830035455",
+  "description": "Connect Codex to Linux hosts and ARM boards over SSH or serial, with a remote terminal, file workspace, and serial-to-SSH bootstrap workflow.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Remote Device Agent",
+    "shortDescription": "Develop on Linux and ARM devices from Codex.",
+    "longDescription": "Connect to multiple Linux hosts and boards over SSH or serial, inspect remote files, transfer project files, run commands, and bootstrap SSH on a newly provisioned board.",
+    "developerName": "Local developer",
+    "category": "Developer Tools",
+    "composerIcon": "./assets/remote-device.svg",
+    "logo": "./assets/remote-device.svg",
+    "logoDark": "./assets/remote-device.svg",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "\u6253\u5f00\u8fdc\u7a0b\u8fde\u63a5\u9762\u677f\uff0c\u6dfb\u52a0\u6216\u9009\u62e9 SSH/\u4e32\u53e3\u8bbe\u5907\u3002",
+      "\u8fde\u63a5\u9009\u4e2d\u7684 Linux/ARM \u8bbe\u5907\u5e76\u6253\u5f00\u7ec8\u7aef\u3002",
+      "\u901a\u8fc7\u4e32\u53e3\u521d\u59cb\u5316\u8bbe\u5907\u5e76\u5207\u6362\u5230 SSH\u3002"
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}

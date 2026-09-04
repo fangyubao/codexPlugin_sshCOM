@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "remote-device-agent": {
+      "command": "node",
+      "args": ["./mcp-server/launch.js"],
+      "cwd": ".",
+      "tool_timeout_sec": 900
+    }
+  }
+}
