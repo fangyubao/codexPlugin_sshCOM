@@ -39,6 +39,22 @@ guarded bootstrap and privilege workflows.
 
 ### 快速开始
 
+#### 独立本地 Web（推荐，启动不依赖 LLM）
+
+如果希望打开即用、完全不等待 Codex 回复或外网连接，请直接运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/start-local-web.ps1
+```
+
+脚本只绑定 `127.0.0.1`，会启动本机服务并打开一个独立窗口/浏览器页面。页面中的设备登录、
+终端、SSH 文件树和文件传输都直接调用本机 Python 服务；即使 Codex 没有联网或当前没有聊天
+task，也可以使用。终端窗口关闭后服务随之退出。也可以加 `-NoOpen`，只打印带一次性 token 的
+本地 URL，交给自己选择的浏览器打开。
+
+这是插件的快速入口；Codex 侧边栏仍可通过 `remotecmd` 打开，用于让 agent 调用同一套设备和
+会话能力。侧边栏的打开时机受 Codex 宿主调度，独立本地 Web 不受该调度影响。
+
 从插件根目录安装依赖并运行本地 MCP 服务：
 
 ```powershell
@@ -150,6 +166,23 @@ node --check mcp-server/launch.js
   remain process-local.
 
 ### Quick start
+
+#### Standalone local Web (recommended for instant startup)
+
+To open the connector without waiting for an LLM turn, a Codex task, or Internet access, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/start-local-web.ps1
+```
+
+The launcher binds only to `127.0.0.1`, starts the local Python service, and opens an independent
+browser/app window. Device login, terminal I/O, the SSH file tree, and transfers stay on this
+machine, so the UI remains usable while Codex or the network is unavailable. Closing the launcher
+stops the service. Use `-NoOpen` to print a one-time-token URL and open it manually.
+
+The standalone Web UI is the fast path. The Codex sidebar remains available through `remotecmd` for
+agent-driven operations, but its opening time is controlled by the Codex host; it is not required by
+the local Web UI.
 
 From the plugin root, install dependencies and run the local MCP service:
 

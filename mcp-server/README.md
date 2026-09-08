@@ -1,8 +1,14 @@
-# Local MCP server
+# Local MCP server and standalone Web service
 
 The server speaks newline-delimited JSON-RPC over stdio and implements the MCP methods needed by
 Codex. It deliberately keeps the connection manager local: SSH and serial traffic never needs to
 pass through a hosted service.
+
+For an instant, model-independent UI, run `powershell -ExecutionPolicy Bypass -File
+scripts/start-local-web.ps1` from the plugin root. `mcp-server/local_web.py` serves the same UI and
+routes `/api/tools/call` to the in-process `App` over a loopback-only HTTP server. It uses a random
+per-run token, accepts no non-loopback bind address, and does not require Codex, an MCP task, or
+Internet access. The stdio entry point remains unchanged for the embedded Codex sidebar.
 
 ## Security model
 

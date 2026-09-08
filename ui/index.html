@@ -274,6 +274,8 @@
       let bridgeSequence = 0;
       let standardReady = false;
       const pageParams = new URLSearchParams(location.search);
+      const standalone = pageParams.get("standalone") === "1" && /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(location.hostname);
+      const localToken = pageParams.get("token") || "";
       let demo = location.protocol === "file:" || pageParams.get("demo") === "1";
 
       const INTERACTIVE_MAX_IN_FLIGHT = 4;
@@ -505,7 +507,25 @@
         const hiddenMeta = { ...(appMeta.remote_proxy || {}), ...(appMeta.remote_shell || {}), ...(appMeta.remote_clipboard || {}) };
         return Object.keys(hiddenMeta).length && result && typeof result === "object" ? { ...result, ...hiddenMeta } : result;
       }
+      async function localCall(name, args = {}) {
+        const response = await fetch("/api/tools/call", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-RDA-Token": localToken },
+          body: JSON.stringify({ id: Date.now(), name, arguments: args }),
+        });
+        let payload = null;
+        try { payload = await response.json(); } catch { throw new Error(`本地服务返回无效响应（HTTP ${response.status}）`); }
+        const result = parseResult(payload);
+        if (!response.ok || payload?.error || payload?.result?.isError || payload?.isError) {
+          throw new Error(result?.error || result?.text || payload?.error || "本地工具调用失败");
+        }
+        return result;
+      }
       async function call(name, args = {}) {
+        // Standalone mode deliberately bypasses the MCP Apps bridge and its model round trip.
+        // This is the fast path used by the local web launcher, including when Codex/network is
+        // unavailable.  Keep the existing bridge paths unchanged for the embedded panel.
+        if (standalone) return localCall(name, args);
         await bridgeReady;
         if (standardReady) {
           const longRunning = ["remote_exec", "remote_probe", "remote_upload", "remote_download", "remote_bootstrap_ssh", "remote_proxy_start", "remote_proxy_stop", "remote_proxy_check"].includes(name);
@@ -3593,6 +3613,13 @@
         if (output && output.devices) renderDevices();
       }
       async function startPanel() {
+        if (standalone) {
+          setBridgeStatus("本机服务已连接（无需 Codex/网络）", true);
+          seedToolOutput();
+          renderProxy();
+          await refreshDevices();
+          return;
+        }
         const ready = await bridgeReady;
         if (ready) {
           setBridgeStatus("MCP Apps 已连接", true);

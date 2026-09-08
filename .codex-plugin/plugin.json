@@ -1,6 +1,6 @@
 {
   "name": "remote-device-agent",
-  "version": "0.1.0+codex.20260830035455",
+  "version": "0.1.0+codex.20260908132704",
   "description": "Connect Codex to Linux hosts and ARM boards over SSH or serial, with a remote terminal, file workspace, and serial-to-SSH bootstrap workflow.",
   "author": {
     "name": "Local developer"
