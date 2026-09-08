@@ -47,6 +47,8 @@ guarded bootstrap and privilege workflows.
 powershell -ExecutionPolicy Bypass -File scripts/start-local-web.ps1
 ```
 
+Windows 也可以直接双击 `scripts/start-local-web.cmd`。
+
 脚本只绑定 `127.0.0.1`，会启动本机服务并打开一个独立窗口/浏览器页面。页面中的设备登录、
 终端、SSH 文件树和文件传输都直接调用本机 Python 服务；即使 Codex 没有联网或当前没有聊天
 task，也可以使用。终端窗口关闭后服务随之退出。也可以加 `-NoOpen`，只打印带一次性 token 的
@@ -174,6 +176,8 @@ To open the connector without waiting for an LLM turn, a Codex task, or Internet
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/start-local-web.ps1
 ```
+
+On Windows, double-click `scripts/start-local-web.cmd` for the same launcher.
 
 The launcher binds only to `127.0.0.1`, starts the local Python service, and opens an independent
 browser/app window. Device login, terminal I/O, the SSH file tree, and transfers stay on this
