@@ -27,10 +27,34 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
+
+import mcp_transport
+import usb_otg
+from mcp_transport import (
+    SERVER_ICON as SERVER_ICON,
+    SERVER_NAME,
+    SERVER_VERSION as SERVER_VERSION,
+    iter_requests,
+    json_text as json_text,
+)
+from ssh_transfer import TransferJob
+from ssh_proxy import SSHProxy
+from tool_catalog import (
+    MAX_BATCH_TARGETS,
+    MAX_BATCH_WORKERS,
+    MAX_PROXY_CONNECTIONS,
+    MAX_PROXY_IDLE_TIMEOUT,
+    UI_ENTRYPOINT_META as UI_ENTRYPOINT_META,
+    UI_URI,
+    tool_definition as tool_definition,
+    tools,
+    transfer_tools as transfer_tools,
+)
 
 try:  # Optional at import time so the server can still explain missing dependencies.
     import paramiko  # type: ignore
@@ -50,38 +74,12 @@ except Exception:  # pragma: no cover
     keyring = None
 
 
-SERVER_NAME = "remote-device-agent"
-SERVER_VERSION = "0.1.0"
-# Version the resource URI so a newly installed panel cannot be served from an older host cache.
-# Bump it whenever the panel's HTML/interaction contract changes; MCP Apps hosts may cache a
-# resource by URI across plugin reinstalls (this release includes the clipboard/long-text fixes).
-UI_URI = "ui://remote-device-agent/remote-panel-v10.html"
-# Inline icon used by Codex's MCP app catalog (the plugin manifest icon covers other surfaces).
-SERVER_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2.5' y='3.5' width='19' height='14' rx='2.5' stroke='%237aa2f7' stroke-width='1.7'/%3E%3Cpath d='m6.5 8 3 2.5-3 2.5M11.5 13h4' stroke='%237aa2f7' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M7 20.5h10' stroke='%237aa2f7' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E"
-# The Codex desktop build currently exposes MCP UI tools with an app-visible `thread` entrypoint
-# as actions in the side-panel's new-tab picker.  Keep this metadata alongside the standard MCP
-# Apps resource metadata; hosts that do not understand the extension simply ignore the extra keys.
-UI_ENTRYPOINT_META = {
-    "ui": {"resourceUri": UI_URI, "visibility": ["app", "model"]},
-    # `thread` is the Codex desktop MCP-app entrypoint used by the right-panel “New tab” picker,
-    # alongside Files, Side chat, Browser, and Terminal.  Older hosts ignore it and use the normal
-    # MCP Apps inline/fullscreen presentation.
-    "openai/ui": {
-        "entrypoints": [{"type": "thread"}],
-        "preferredModelDisplayMode": "fullscreen",
-    },
-    "openai/outputTemplate": UI_URI,
-}
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_TRANSFER = 128 * 1024 * 1024
 MAX_SHELL_INPUT = 1024 * 1024
 DEFAULT_PROXY_IDLE_TIMEOUT = 300
-MAX_PROXY_IDLE_TIMEOUT = 3600
 DEFAULT_PROXY_CONNECTIONS = 8
-MAX_PROXY_CONNECTIONS = 64
 MAX_PROXY_CONNECTION_BYTES = 64 * 1024 * 1024
-MAX_BATCH_TARGETS = 32
-MAX_BATCH_WORKERS = 8
 
 
 def iso_now() -> str:
@@ -101,10 +99,6 @@ def config_dir() -> Path:
 
 def ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-
-
-def json_text(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 SECRET_PATTERNS = [
@@ -312,11 +306,24 @@ class CredentialStore:
             if keyring is not None:
                 try:
                     keyring.set_password(self.service, ref, secret)
+                    self._memory.pop(ref, None)
                     return
                 except Exception:
                     # Do not fail a local session merely because a desktop keyring is unavailable.
                     pass
             self._memory[ref] = secret
+
+    def store_replacement(self, ref: str, secret: str) -> None:
+        """Only publish a replacement reference after the OS has stored it."""
+        with self._lock:
+            try:
+                if keyring is not None:
+                    keyring.set_password(self.service, ref, secret)
+                    if keyring.get_password(self.service, ref) == secret:
+                        return
+            except Exception:
+                pass
+            raise RDAError("无法保存到系统凭据库，原密码未变。请检查凭据库，或取消勾选“记住”以单次使用。")
 
     def get(self, ref: Optional[str]) -> Optional[str]:
         if not ref:
@@ -362,6 +369,7 @@ class Device:
     known_hosts: Optional[str] = None
     workspace: str = "~"
     serial_port: Optional[str] = None
+    adb_serial: Optional[str] = None
     baud_rate: int = 115200
     data_bits: int = 8
     stop_bits: float = 1
@@ -381,14 +389,34 @@ class Device:
         if not values.get("name"):
             values["name"] = values["id"]
         values["kind"] = str(values.get("kind", "ssh")).lower()
-        if values["kind"] not in ("ssh", "serial"):
-            raise RDAError("device kind must be ssh or serial")
+        if values["kind"] not in ("ssh", "serial", "adb"):
+            raise RDAError("device kind must be ssh, serial or adb")
+        if values["kind"] == "adb":
+            serial_number = str(values.get("adb_serial") or "").strip()
+            if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,159}", serial_number):
+                raise RDAError("请选择有效的 USB ADB 序列号")
+            values["adb_serial"] = serial_number
         return cls(**values)
 
     def to_dict(self) -> Dict[str, Any]:
         result = dataclasses.asdict(self)
         # Secret values are never valid Device fields; refs are safe metadata.
         return result
+
+
+@contextmanager
+def _profile_write_lock(path: Path):
+    """Coordinate the standalone and embedded services sharing devices.json."""
+    with path.with_suffix(".lock").open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        # Closing releases the advisory lock on either platform.
+        yield
 
 
 class DeviceStore:
@@ -398,16 +426,25 @@ class DeviceStore:
         self.path = self.root / "devices.json"
         self._lock = threading.RLock()
         self.devices: Dict[str, Device] = {}
+        self._snapshot: Optional[bytes] = None
         self._load()
 
-    def _load(self) -> None:
-        if not self.path.exists():
-            return
+    def _contents(self) -> Optional[bytes]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            raw_devices = data.get("devices", []) if isinstance(data, dict) else []
+            return self.path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def _load(self) -> None:
+        try:
+            contents = self._contents()
+            if contents == self._snapshot:
+                return
+            data = json.loads(contents) if contents is not None else {"devices": []}
+            raw_devices = data.get("devices") if isinstance(data, dict) else None
             if not isinstance(raw_devices, list):
                 return
+            updated = {}
             for raw in raw_devices:
                 # Refuse accidental plaintext credentials from an old/manual file, including
                 # fields nested under metadata/lists.  Ignore only the offending profile so a
@@ -418,10 +455,15 @@ class DeviceStore:
                     device = Device.from_dict(raw)
                 except Exception:
                     continue
-                self.devices[device.id] = device
-        except Exception:
-            # A malformed profile file should not prevent the MCP server from starting.
-            self.devices = {}
+                updated[device.id] = device
+            self.devices, self._snapshot = updated, contents
+        except (OSError, ValueError):
+            # Keep the last good snapshot. A malformed file cannot be overwritten.
+            return
+
+    def refresh(self) -> None:
+        with self._lock:
+            self._load()
 
     def _save(self) -> None:
         ensure_dir(self.root)
@@ -430,9 +472,17 @@ class DeviceStore:
         # but a mutable ``metadata`` object could otherwise be changed after that check.
         for profile in payload["devices"]:
             _validate_profile_secrets(profile)
-        temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(self.path)
+        temp = self.path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            temp.write_bytes(encoded)
+            with _profile_write_lock(self.path):
+                if self._contents() != self._snapshot:
+                    raise RDAError("配置文件已变化。请关闭编辑窗口，断开本面板的连接并刷新设备列表，或在最新面板中编辑。")
+                temp.replace(self.path)
+                self._snapshot = encoded
+        finally:
+            temp.unlink(missing_ok=True)
 
     def upsert(self, raw: Dict[str, Any]) -> Device:
         _validate_profile_secrets(raw)
@@ -441,16 +491,24 @@ class DeviceStore:
             old = self.devices.get(incoming.id)
             if old:
                 incoming.created_at = old.created_at
-            incoming.updated_at = iso_now()
+            incoming.updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             self.devices[incoming.id] = incoming
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                if old is None:
+                    del self.devices[incoming.id]
+                else:
+                    self.devices[incoming.id] = old
+                raise
             return incoming
 
     def get(self, device_id: str) -> Device:
-        try:
-            return self.devices[device_id]
-        except KeyError as exc:
-            raise RDAError(f"unknown device: {device_id}") from exc
+        with self._lock:
+            try:
+                return self.devices[device_id]
+            except KeyError as exc:
+                raise RDAError(f"unknown device: {device_id}") from exc
 
     def all(self) -> List[Device]:
         """Return a stable insertion-ordered profile snapshot for panel/batch consumers."""
@@ -484,8 +542,13 @@ class DeviceStore:
             device = self.devices.get(device_id)
             if device is None:
                 raise RDAError(f"unknown device: {device_id}")
+            previous = self.devices.copy()
             del self.devices[device_id]
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                self.devices = previous
+                raise
             return device
 
 
@@ -703,6 +766,7 @@ class SSHSession(BaseSession):
         # SFTP does not perform shell expansion, so retain the canonical login
         # directory separately for UI paths such as `~` and `~/project`.
         self.login_cwd: Optional[str] = None
+        self.transfer: Optional[TransferJob] = None
 
     def status(self) -> Dict[str, Any]:
         result = super().status()
@@ -715,6 +779,7 @@ class SSHSession(BaseSession):
             "admin_active": self.admin_active,
             "admin_expires_at": self.admin_expires_at,
             "sftp_available": self.sftp is not None,
+            "native_file_drag": os.name == "nt" and self.sftp is not None,
             "terminal_encoding": self.shell_encoding,
             "ansi_colors": True,
         })
@@ -1362,6 +1427,8 @@ class SSHSession(BaseSession):
     def close(self) -> None:
         with self.lock:
             try:
+                if self.transfer:
+                    self.transfer.cancel()
                 if self.admin_active:
                     self.lock_privilege()
                 # Close each layer independently.  A partially initialized or already-closed
@@ -1381,6 +1448,39 @@ class SSHSession(BaseSession):
                 self.session_passphrase = None
                 self.session_admin_password = None
                 self.connected = False
+
+
+class AdbSession(BaseSession):
+    """ADB console and separate command channel, with no serial bootstrap or sudo lease."""
+
+    def __init__(self, session_id: str, device: Device) -> None:
+        super().__init__(session_id, device)
+        self.transport = usb_otg.AdbTransport(device.adb_serial)
+
+    def connect(self) -> Dict[str, Any]:
+        self.transport.connect()
+        self.connected = True
+        return self.status()
+
+    def read(self, max_bytes=65536, wait_ms=120, low_latency=False) -> str:
+        try:
+            return self.transport.read(max_bytes, 0 if low_latency else wait_ms)
+        except RuntimeError:
+            self.close()
+            raise
+
+    def write(self, data="", data_base64=None, append_newline=False, key=None) -> int:
+        with self.lock:
+            return self.transport.write(encode_shell_input(data, data_base64, key=key, append_newline=append_newline))
+
+    def exec(self, command: str, timeout: int = 60) -> Dict[str, Any]:
+        completed = self.transport.execute(command, timeout)
+        return {"stdout": completed.stdout, "stderr": completed.stderr, "exit_code": completed.returncode,
+                "transport": "adb", "cwd": self.cwd}
+
+    def close(self) -> None:
+        self.connected = False
+        self.transport.close()
 
 
 class SerialSession(BaseSession):
@@ -1614,6 +1714,9 @@ class Socks5Proxy:
     per-instance token and supports only CONNECT; unauthenticated clients, BIND, and UDP ASSOCIATE
     are rejected.
     """
+
+    mode = "socks5"
+    scheme = "socks5h"
 
     def __init__(
         self,
@@ -1958,7 +2061,7 @@ class ProxyManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._by_id: Dict[str, Socks5Proxy] = {}
+        self._by_id: Dict[str, Socks5Proxy | SSHProxy] = {}
         self._by_session: Dict[str, str] = {}
         self._session_devices: Dict[str, str] = {}
         # Keep recently stopped credentials only long enough to redact a PTY echo that was queued
@@ -1967,7 +2070,7 @@ class ProxyManager:
         # A token can be split across two PTY reads.  Keep only a possible secret prefix for a
         # short period so the model never receives two individually harmless chunks that compose a
         # usable credential.
-        self._stream_tails: Dict[str, tuple[str, float]] = {}
+        self._stream_tails: Dict[str, tuple[str, float, int]] = {}
 
     def _status(self, proxy_id: str, include_token: bool = False) -> Dict[str, Any]:
         proxy = self._by_id.get(proxy_id)
@@ -1987,16 +2090,23 @@ class ProxyManager:
         if requested_device_id and str(requested_device_id) != session.device.id:
             raise RDAError("proxy session does not belong to the selected device")
         mode = str(args.get("mode") or "socks5").strip().lower()
-        if mode not in ("socks5", "socks5h", "socks"):
-            raise RDAError("only SOCKS5 mode is supported; HTTP CONNECT and fixed TCP forwarding are not implemented")
+        if mode not in ("socks5", "socks5h", "socks", "ssh"):
+            raise RDAError("mode must be ssh or socks5")
+        tunneled = mode == "ssh"
+        if tunneled and any(args.get(key) for key in ("listen_host", "listen_port", "local_port")):
+            raise RDAError("SSH 转发自动使用设备回环端口，无需填写监听地址或端口。")
         with self._lock:
             existing_id = self._by_session.get(session_id)
             if existing_id:
                 existing = self._by_id.get(existing_id)
                 if existing and existing.running:
+                    if (existing.mode == "ssh") != tunneled:
+                        raise RDAError("该会话已启用另一种代理模式，请先停止当前代理。")
                     result = self._status(existing_id, include_token=True)
                     result["session_id"] = session_id
                     result["device_id"] = session.device.id
+                    if tunneled:
+                        return self._with_proxy_instructions(result)
                     result["protocol"] = "socks5"
                     result["mode"] = "socks5"
                     try:
@@ -2016,11 +2126,13 @@ class ProxyManager:
                 stale = self._by_id.pop(existing_id, None)
                 self._by_session.pop(session_id, None)
                 if stale is not None:
-                    self._retired_tokens[stale.token] = (f"socks5h://rda:{stale.token}@{stale.advertise_host}:{stale.port}", time.time() + 600)
+                    self._retired_tokens[stale.token] = (self._endpoint(stale), time.time() + 600)
                     stale.stop()
             requested_host = str(args.get("listen_host") or "").strip()
             warning: Optional[str] = None
-            if requested_host:
+            if tunneled:
+                listen_host = "127.0.0.1"
+            elif requested_host:
                 listen_host = requested_host
             else:
                 listen_host, wildcard = discover_proxy_bind_host(session.device.host)
@@ -2034,7 +2146,9 @@ class ProxyManager:
                 raise RDAError("listen_host must be an IPv4 address")
             if not address.is_loopback and not bool(args.get("approved", False)):
                 raise RDAError("explicit approval is required before binding the proxy to a LAN or wildcard interface")
-            if address.is_loopback:
+            if tunneled:
+                warning = None
+            elif address.is_loopback:
                 warning = "代理绑定在回环地址，远程主机无法直接访问；请填写本机与设备同网段的 IPv4 地址。"
             elif address.is_unspecified:
                 warning = warning or "代理绑定在 0.0.0.0，会监听本机所有 IPv4 网卡；请确认局域网防火墙，并在使用后立即停止。"
@@ -2065,10 +2179,13 @@ class ProxyManager:
                 raise RDAError(f"idle_timeout must be between 10 and {MAX_PROXY_IDLE_TIMEOUT} seconds")
             token = secrets.token_urlsafe(32)
             proxy_id = str(uuid.uuid4())
-            proxy = Socks5Proxy(listen_host, requested_port, token, max_connections, idle_timeout, endpoint_host)
             try:
+                if tunneled:
+                    proxy = SSHProxy(session, token, max_connections, idle_timeout, str(args.get("vpn_ip") or "").strip())
+                else:
+                    proxy = Socks5Proxy(listen_host, requested_port, token, max_connections, idle_timeout, endpoint_host)
                 proxy.start()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 raise RDAError(f"无法启动本机代理：{exc}") from exc
             self._by_id[proxy_id] = proxy
             self._by_session[session_id] = proxy_id
@@ -2076,12 +2193,16 @@ class ProxyManager:
             result = self._status(proxy_id, include_token=True)
             result["session_id"] = session_id
             result["device_id"] = session.device.id
-            result["protocol"] = "socks5"
-            result["mode"] = "socks5"
+            result.setdefault("protocol", "socks5")
+            result["mode"] = proxy.mode
             result["warning"] = warning
             result["lan_exposure"] = lan_exposure
             result["requires_user_confirmation"] = lan_exposure
             return self._with_proxy_instructions(result)
+
+    @staticmethod
+    def _endpoint(proxy: Socks5Proxy | SSHProxy) -> str:
+        return f"{proxy.scheme}://rda:{proxy.token}@{proxy.advertise_host}:{proxy.port}"
 
     @staticmethod
     def _with_proxy_instructions(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -2092,7 +2213,8 @@ class ProxyManager:
         # by the local UI; the UI may explicitly apply the export command to the active terminal
         # after warning the user, but the backend never injects it by itself.
         if token:
-            endpoint = f"socks5h://rda:{token}@{host}:{port}"
+            scheme = "http" if result.get("mode") == "ssh" else "socks5h"
+            endpoint = f"{scheme}://rda:{token}@{host}:{port}"
             result["endpoint"] = endpoint
             result["environment"] = {
                 "ALL_PROXY": endpoint,
@@ -2103,9 +2225,9 @@ class ProxyManager:
                 "https_proxy": endpoint,
             }
             result["export_command"] = (
-                f"export ALL_PROXY={shlex.quote(endpoint)} all_proxy={shlex.quote(endpoint)} "
-                f"HTTP_PROXY={shlex.quote(endpoint)} HTTPS_PROXY={shlex.quote(endpoint)} "
-                f"http_proxy={shlex.quote(endpoint)} https_proxy={shlex.quote(endpoint)} "
+                f" export ALL_PROXY={shlex.quote(endpoint)}; "
+                'export all_proxy="$ALL_PROXY" HTTP_PROXY="$ALL_PROXY" HTTPS_PROXY="$ALL_PROXY" '
+                'http_proxy="$ALL_PROXY" https_proxy="$ALL_PROXY" '
                 "NO_PROXY= no_proxy="
             )
             result["curl_example"] = f"curl --proxy {shlex.quote(endpoint)} https://www.google.com/generate_204"
@@ -2122,12 +2244,9 @@ class ProxyManager:
             proxy = self._by_id.get(owned)
             if proxy is None or not proxy.running:
                 return {"session_id": session_id, "proxy_id": owned, "checked": False, "ok": False, "status": "stopped", "error": "proxy listener is not running"}
-            token = proxy.token
-            host = proxy.advertise_host
-            port = proxy.port
+            endpoint = self._endpoint(proxy)
         if not isinstance(session, SSHSession):
             return {"session_id": session_id, "proxy_id": owned, "checked": False, "ok": False, "status": "unsupported", "error": "remote proxy health checks require SSH"}
-        endpoint = f"socks5h://rda:{token}@{host}:{port}"
         quoted = shlex.quote(endpoint)
         command = (
             "export LC_ALL=C; unset NO_PROXY no_proxy; "
@@ -2140,7 +2259,7 @@ class ProxyManager:
         try:
             result = session.exec(command, session.cwd, max(5, min(int(timeout), 30)))
         except Exception as exc:
-            return {"session_id": session_id, "proxy_id": owned, "checked": True, "ok": False, "status": "failed", "error": redact(str(exc))}
+            return {"session_id": session_id, "proxy_id": owned, "checked": True, "ok": False, "status": "failed", "error": self.redact_stream(redact(str(exc)))}
         output = f"{result.get('stdout') or ''}\n{result.get('stderr') or ''}"
         if "__RDA_PROXY_HEALTH__ unsupported" in output:
             return {"session_id": session_id, "proxy_id": owned, "checked": True, "ok": False, "status": "unsupported", "error": "远程主机没有 curl，无法自动验证 Google 连通性"}
@@ -2150,6 +2269,12 @@ class ProxyManager:
         exit_code = int(match.group(1))
         http_code = match.group(2)
         ok = exit_code == 0 and http_code == "204"
+        reason = {
+            7: "无法连接到代理端口，请检查设备上的 SSH 转发权限和连接状态。",
+            28: "访问 Google 超时，请检查本机 VPN 连接和分流规则。",
+            56: "隧道建立失败，请检查本机系统代理是否可用、VPN 是否已连接。",
+            60: "设备无法校验 Google 的 TLS 证书，请检查系统时间和 CA 证书。",
+        }.get(exit_code, f"设备无法通过本机代理访问 Google（curl {exit_code}，HTTP {http_code}），请检查本机 VPN 和代理设置。")
         return {
             "session_id": session_id,
             "proxy_id": owned,
@@ -2158,7 +2283,7 @@ class ProxyManager:
             "status": "ok" if ok else "failed",
             "exit_code": exit_code,
             "http_code": http_code,
-            "error": None if ok else "远程主机无法通过本机代理访问 Google（请检查防火墙、网卡隔离和本机 VPN 路由）",
+            "error": None if ok else reason,
         }
 
     def stop(self, session_id: str, proxy_id: Optional[str] = None) -> Dict[str, Any]:
@@ -2175,7 +2300,7 @@ class ProxyManager:
             self._by_session.pop(session_id, None)
             self._session_devices.pop(session_id, None)
             if proxy is not None:
-                self._retired_tokens[proxy.token] = (f"socks5h://rda:{proxy.token}@{proxy.advertise_host}:{proxy.port}", time.time() + 600)
+                self._retired_tokens[proxy.token] = (self._endpoint(proxy), time.time() + 600)
         if proxy is not None:
             proxy.stop()
         return {"session_id": session_id, "proxy_id": owned, "running": False, "active": False, "status": "stopped", "stopped": True, "local_port": 0}
@@ -2211,44 +2336,52 @@ class ProxyManager:
             now = time.time()
             self._retired_tokens = {token: item for token, item in self._retired_tokens.items() if item[1] > now}
             retired = list(self._retired_tokens.values())
-            previous = self._stream_tails.pop(stream_id, ("", 0.0)) if stream_id else ("", 0.0)
-        credentials = [(proxy.token, f"socks5h://rda:{proxy.token}@{proxy.advertise_host}:{proxy.port}") for proxy in proxies]
+            previous = self._stream_tails.pop(stream_id, None) if stream_id else None
+        credentials = [(proxy.token, self._endpoint(proxy)) for proxy in proxies]
         credentials.extend((endpoint.rsplit("rda:", 1)[-1].split("@", 1)[0], endpoint) for endpoint, _expiry in retired)
-        combined = (previous[0] if now - previous[1] <= 1.0 else "") + incoming
+        credentials.extend((base64.b64encode(f"rda:{token}".encode("ascii")).decode("ascii"), "")
+                           for token, endpoint in list(credentials) if endpoint.startswith("http://"))
+        tail, since, emitted = previous or ("", now, 0)
+        combined = tail + incoming
+        if not combined:
+            return ""
+        if stream_id and not final and not incoming and credentials:
+            # Empty polls must not keep renewing the timeout on a typed 'h' or 's'.
+            # Keep a copy for matching a later credential, even after echoing a few
+            # harmless characters. Never flush a long partial credential on timeout.
+            release = len(tail) if len(tail) <= 3 and now - since >= 0.05 else emitted
+            with self._lock:
+                self._stream_tails[stream_id] = (tail, since, release)
+            return tail[emitted:release]
+
+        # Only buffer actual secrets. Buffering a URL scheme would also delay ordinary
+        # command lines ending in e.g. "http://". Drop already-echoed characters once.
+        overlap = 0
+        if stream_id and not final:
+            for token, _ in credentials:
+                for length in range(min(len(token) - 1, len(combined)), 0, -1):
+                    if combined.endswith(token[:length]):
+                        overlap = max(overlap, length)
+                        break
+        if overlap:
+            start = len(combined) - overlap
+            # Do not split a completed match just because its suffix happens to
+            # coincide with the first character of a different credential.
+            if any(combined.rfind(token) >= 0 and combined.rfind(token) + len(token) > start
+                   for token, _ in credentials):
+                overlap = 0
+            else:
+                with self._lock:
+                    self._stream_tails[stream_id] = (combined[start:], now, max(0, emitted - start))
+                combined = combined[:start]
+        if emitted and not any(combined.startswith(token) for token, _ in credentials):
+            combined = combined[emitted:]
         result = combined
         for token, endpoint in credentials:
             if token:
-                result = result.replace(endpoint, "socks5h://rda:<proxy-token-redacted>@<proxy-endpoint>")
+                if endpoint:
+                    result = result.replace(endpoint, endpoint.split(":", 1)[0] + "://rda:<proxy-token-redacted>@<proxy-endpoint>")
                 result = result.replace(token, "<proxy-token-redacted>")
-        if stream_id and not final:
-            overlap = 0
-            # Once a complete credential is present it has already been replaced above.  Do not
-            # run overlap detection over the replacement marker: a marker suffix can itself look
-            # like the prefix of a credential and would otherwise be held back or leaked later.
-            has_complete_secret = any(
-                secret and secret in combined
-                for token, endpoint in credentials
-                for secret in (token, endpoint)
-            )
-            if credentials and not has_complete_secret:
-                raw = combined
-                for token, endpoint in credentials:
-                    for secret in (token, endpoint):
-                        limit = min(len(secret) - 1, len(raw))
-                        for length in range(limit, 0, -1):
-                            if raw.endswith(secret[:length]):
-                                overlap = max(overlap, length)
-                                break
-            if overlap:
-                # A suffix that was not replaced is necessarily the possible partial secret.  Keep
-                # it out of the returned chunk and retry it with the next poll.
-                emitted, tail = result[:-overlap], combined[-overlap:]
-                with self._lock:
-                    self._stream_tails[stream_id] = (tail, now)
-                return emitted
-        elif stream_id:
-            with self._lock:
-                self._stream_tails.pop(stream_id, None)
         return result
 
     def clear_stream(self, stream_id: str) -> None:
@@ -2266,7 +2399,7 @@ class ProxyManager:
             proxy = self._by_id.get(owned) if owned else None
             if proxy is None or not proxy.running:
                 return ""
-            endpoint = f"socks5h://rda:{proxy.token}@{proxy.advertise_host}:{proxy.port}"
+            endpoint = self._endpoint(proxy)
         quoted = shlex.quote(endpoint)
         return (
             f"export ALL_PROXY={quoted} all_proxy={quoted} HTTP_PROXY={quoted} HTTPS_PROXY={quoted} "
@@ -2290,9 +2423,14 @@ class SessionManager:
         self.lock = threading.RLock()
 
     def connect(self, device_id: str, trust_on_first_use: bool = False, password: Optional[str] = None, passphrase: Optional[str] = None, save_credential: bool = False) -> Dict[str, Any]:
-        device = self.devices.get(device_id)
         with self.lock:
-            for current in self.sessions.values():
+            device = self.devices.get(device_id)
+            for current in list(self.sessions.values()):
+                if isinstance(current, AdbSession) and current.device.id == device_id and (
+                    not current.connected or current.transport.ended
+                ):
+                    self.disconnect(current.id)
+                    continue
                 if current.device.id == device_id and current.connected:
                     return current.status()
             session_id = str(uuid.uuid4())
@@ -2307,7 +2445,7 @@ class SessionManager:
                     session.close()
                     raise
             else:
-                session = SerialSession(session_id, device)
+                session = AdbSession(session_id, device) if device.kind == "adb" else SerialSession(session_id, device)
                 try:
                     result = session.connect()
                 except Exception:
@@ -2340,6 +2478,31 @@ class SessionManager:
                     return session
         return None
 
+    def update_profile(self, args: Dict[str, Any]) -> Device:
+        from profile_edit import edit_profile
+
+        patch = args.get("device")
+        if not isinstance(patch, dict) or not isinstance(patch.get("id"), str):
+            raise RDAError("请选择已保存的设备")
+        _validate_profile_secrets(patch)
+        with self.lock, self.devices._lock:
+            current = self.devices.get(patch["id"])
+            if args.get("expected_updated_at") and args["expected_updated_at"] != current.updated_at:
+                raise RDAError("此设备已在其他窗口更新，请取消编辑并刷新设备列表。")
+            active = self.get_for_device(current.id)
+            try:
+                updated = edit_profile(self.devices, self.credentials, current, active, args)
+            except ValueError as exc:
+                raise RDAError(str(exc)) from exc
+            if active:
+                active.device = updated
+                if isinstance(active, SSHSession):
+                    if args.get("admin_password"):
+                        active.session_admin_password = None
+                    if args.get("password"):
+                        active.session_password = None
+            return updated
+
     def disconnect(self, session_id: str) -> Dict[str, Any]:
         with self.lock:
             session = self.sessions.pop(session_id, None)
@@ -2358,157 +2521,6 @@ class SessionManager:
         with self.lock:
             sessions = list(self.sessions.values())
         return [session.status() for session in sessions]
-
-
-def tool_definition(name: str, description: str, properties: Dict[str, Any], required: Optional[List[str]] = None) -> Dict[str, Any]:
-    return {"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required or []}}
-
-
-def tools() -> List[Dict[str, Any]]:
-    string = {"type": "string"}
-    integer = {"type": "integer"}
-    boolean = {"type": "boolean"}
-    string_array = {
-        "type": "array",
-        "items": {"type": "string"},
-        "maxItems": MAX_BATCH_TARGETS,
-        "uniqueItems": True,
-    }
-    open_panel = tool_definition("remote_open_panel", "Use this when the user wants to open the Remote Connections panel for selecting an SSH or serial device.", {})
-    open_panel["title"] = "远程连接"
-    open_panel["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False, "idempotentHint": True}
-    open_panel["_meta"] = {
-        **UI_ENTRYPOINT_META,
-        "openai/toolInvocation/invoking": "Opening Remote Connections",
-        "openai/toolInvocation/invoked": "Remote Connections is ready",
-    }
-    return [
-        open_panel,
-        tool_definition("remote_list_devices", "List configured SSH and serial devices, all active sessions, and the panel's current agent target selection.", {}),
-        tool_definition(
-            "remote_set_target_selection",
-            "Set the ordered device selection that the local panel authorizes Codex to treat as its current multi-device target. This only records intent for the current MCP task; it does not connect, disconnect, or run commands.",
-            {"device_ids": string_array, "selected_device_ids": string_array, "session_ids": string_array, "active_device_id": string},
-        ),
-        tool_definition(
-            "remote_get_target_selection",
-            "Get the current panel-selected agent targets and their live session state. Selection is task-local and contains no credentials.",
-            {},
-        ),
-        tool_definition("remote_upsert_device", "Create or update a device profile. Never include plaintext secrets.", {"device": {"type": "object"}}, ["device"]),
-        tool_definition("remote_remove_device", "Remove a saved device profile after explicit approval, disconnect its active session, and delete unshared credentials unless delete_credentials=false.", {"device_id": string, "delete_credentials": boolean, "approved": boolean}, ["device_id"]),
-        tool_definition("remote_list_serial_ports", "List serial ports visible to the local machine.", {}),
-        tool_definition("remote_store_credential", "UI/local setup action: store one secret in the OS keyring or an ephemeral process store. Never ask the model to invent a secret.", {"credential_ref": string, "secret": string, "kind": string}, ["credential_ref", "secret"]),
-        tool_definition("remote_connect", "Connect to a configured device over SSH or serial. Explicit passwords/passphrases are session-only unless save_credential=true.", {"device_id": string, "trust_on_first_use": boolean, "password": string, "passphrase": string, "save_credential": boolean}, ["device_id"]),
-        tool_definition("remote_disconnect", "Close a remote session.", {"session_id": string}, ["session_id"]),
-        tool_definition("remote_session_status", "Get connection state, active workspace path, and transport.", {"session_id": string}, ["session_id"]),
-        tool_definition("remote_elevate", "Activate administrator/sudo privilege for the current SSH session. The password is accepted only as a local UI input and is never returned; save_credential controls whether a new secret is persisted.", {"session_id": string, "credential_ref": string, "password": string, "remember_seconds": integer, "save_credential": boolean}, ["session_id"]),
-        tool_definition("remote_lock_privilege", "Revoke the active administrator privilege lease for an SSH session.", {"session_id": string}, ["session_id"]),
-        tool_definition("remote_change_directory", "Set the active SSH workspace directory and, by default, synchronize the live PTY. Serial sessions do not expose a file tree.", {"session_id": string, "path": string, "sync_shell": boolean}, ["session_id", "path"]),
-        tool_definition("remote_exec", "Execute a command on a connected device. Use as_admin=true only after remote_elevate; destructive commands require approved=true.", {"session_id": string, "command": string, "cwd": string, "timeout": integer, "get_pty": boolean, "approved": boolean, "as_admin": boolean}, ["session_id", "command"]),
-        tool_definition(
-            "remote_exec_batch",
-            "Execute the same command independently on multiple connected devices. Provide explicit device_ids/session_ids, or omit them to use the current panel target selection. Results are isolated and grouped per device; destructive commands still require approved=true for the complete target set.",
-            {
-                "device_ids": string_array,
-                "session_ids": string_array,
-                "use_selection": {"type": "boolean", "description": "Use the current panel selection. Defaults to true only when no explicit targets are supplied."},
-                "command": string,
-                "cwd": string,
-                "timeout": integer,
-                "get_pty": boolean,
-                "approved": boolean,
-                "as_admin": boolean,
-                "max_parallel": {"type": "integer", "description": f"Maximum simultaneous commands, 1-{MAX_BATCH_WORKERS}."},
-            },
-            ["command"],
-        ),
-        tool_definition("remote_open_shell", "Open or reuse an interactive SSH or serial terminal.", {"session_id": string, "width": integer, "height": integer}, ["session_id"]),
-        tool_definition(
-            "remote_shell_write",
-            "Write text, raw base64 bytes, or a named control key to an interactive session. Use key for Ctrl/arrow/function keys; use append_newline only when a line terminator is intended.",
-            {
-                "session_id": string,
-                "data": string,
-                "data_base64": string,
-                "key": {"type": "string", "description": "enter, tab, backspace, escape, arrow keys, F1-F12, or Ctrl-C/Ctrl-D/etc."},
-                "append_newline": boolean,
-                "interactive": {"type": "boolean", "description": "Set by the local panel for raw PTY keyboard input; model command execution should use remote_exec."},
-                "panel_token": {"type": "string", "description": "Opaque token supplied to the local panel; never invent one in chat."},
-                "approved": boolean,
-            },
-            ["session_id"],
-        ),
-        # This is deliberately app-only.  The panel supplies the opaque capability it received
-        # from remote_open_shell; model callers must never be able to read the user's clipboard.
-        # The returned text is delivered through MCP _meta rather than model-visible content.
-        {
-            **tool_definition(
-                "remote_clipboard_read",
-                "Read plain text from the local computer only for the active panel Paste action. This app-only tool never persists or logs clipboard contents.",
-                {
-                    "session_id": string,
-                    "panel_token": {"type": "string", "description": "Opaque capability supplied to the active Remote Connections panel."},
-                },
-                ["session_id", "panel_token"],
-            ),
-            "_meta": {"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
-            "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False, "idempotentHint": True},
-        },
-        tool_definition(
-            "remote_shell_read",
-            "Read streamed output from an interactive session. Set low_latency=true for the local terminal poller; this drains already-buffered bytes without waiting and keeps keyboard input responsive.",
-            {
-                "session_id": string,
-                "max_bytes": integer,
-                "wait_ms": integer,
-                "low_latency": boolean,
-                "poll_only": {"type": "boolean", "description": "Alias for low_latency used by older panels."},
-            },
-            ["session_id"],
-        ),
-        tool_definition("remote_shell_resize", "Resize an interactive SSH terminal.", {"session_id": string, "width": integer, "height": integer}, ["session_id", "width", "height"]),
-        tool_definition("remote_shell_close", "Close the interactive channel while keeping the device connection open.", {"session_id": string}, ["session_id"]),
-        tool_definition("remote_list_files", "List an SSH/SFTP directory. Serial intentionally has no generic file tree.", {"session_id": string, "path": string}, ["session_id"]),
-        tool_definition("remote_upload", "Upload a local file or UI-provided base64 payload to an SSH/SFTP device.", {"session_id": string, "local_path": string, "remote_path": string, "content_base64": string, "filename": string, "overwrite": boolean}, ["session_id", "remote_path"]),
-        tool_definition("remote_download", "Download an SSH/SFTP file to the local machine, or return a base64 payload to a UI.", {"session_id": string, "remote_path": string, "local_path": string, "overwrite": boolean, "as_base64": boolean}, ["session_id", "remote_path"]),
-        tool_definition("remote_probe", "Inspect OS, architecture, package manager, disk, and common development tools.", {"session_id": string}, ["session_id"]),
-        tool_definition("remote_bootstrap_ssh", "Create or execute a guarded serial-to-SSH installation plan. Returns a plan unless approved=true.", {"session_id": string, "approved": boolean, "username": string, "public_key": string, "ssh_port": integer}, ["session_id"]),
-        tool_definition(
-            "remote_proxy_start",
-            "Start an authenticated local SOCKS5 proxy whose outbound TCP traffic follows this computer's routing/VPN. It is opt-in: the remote host is not reconfigured automatically.",
-            {
-                "session_id": string,
-                "device_id": string,
-                "mode": {"type": "string", "enum": ["socks5"], "default": "socks5"},
-                "listen_host": {"type": "string", "description": "Local IPv4 interface. Omit to select the route to the connected SSH host."},
-                "listen_port": {"type": "integer", "description": "0 chooses a free port; otherwise 1-65535."},
-                "local_port": {"type": "integer", "description": "Alias for listen_port used by older panels."},
-                "max_connections": {"type": "integer", "description": f"1-{MAX_PROXY_CONNECTIONS}."},
-                "idle_timeout": {"type": "integer", "description": f"Idle timeout in seconds, 10-{MAX_PROXY_IDLE_TIMEOUT}."},
-                "approved": {"type": "boolean", "description": "Required when the listener is reachable from the LAN or all IPv4 interfaces."},
-            },
-            ["session_id"],
-        ),
-        tool_definition(
-            "remote_proxy_stop",
-            "Stop the local SOCKS5 proxy owned by an SSH session and close all forwarded sockets.",
-            {"session_id": string, "device_id": string, "proxy_id": string},
-            ["session_id"],
-        ),
-        tool_definition(
-            "remote_proxy_status",
-            "Return local SOCKS5 proxy state for an SSH session. The authentication token is never returned by this status call.",
-            {"session_id": string, "device_id": string, "proxy_id": string},
-            ["session_id"],
-        ),
-        tool_definition(
-            "remote_proxy_check",
-            "Probe the active local SOCKS5 proxy from the remote SSH host using a bounded Google connectivity check. No proxy credential is returned.",
-            {"session_id": string, "device_id": string, "proxy_id": string, "timeout": integer},
-            ["session_id"],
-        ),
-    ]
 
 
 class App:
@@ -2594,6 +2606,8 @@ class App:
                 "port": int(device.port or 22),
                 "username": device.username,
             })
+        elif device.kind == "adb":
+            result["adb_serial"] = device.adb_serial
         else:
             result.update({
                 "serial_port": device.serial_port,
@@ -2605,6 +2619,7 @@ class App:
             "admin_active",
             "admin_expires_at",
             "sftp_available",
+            "native_file_drag",
             "terminal_encoding",
         ):
             if key in current:
@@ -2613,6 +2628,9 @@ class App:
 
     def _device_rows(self) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         statuses = self.sessions.list_status()
+        # A live session must never silently adopt another process's target.
+        if not statuses:
+            self.devices.refresh()
         active = {status["device_id"]: status for status in statuses}
         with self._target_selection_lock:
             selected = set(self._target_selection)
@@ -2647,8 +2665,9 @@ class App:
                 self._target_selection = [item for item in self._target_selection if item not in stale]
                 selected_ids = list(self._target_selection)
                 if active_device_id in stale:
-                    active_device_id = selected_ids[0] if selected_ids else None
-                    self._target_selection_active_device_id = active_device_id
+                    if self._target_selection_active_device_id == active_device_id:
+                        self._target_selection_active_device_id = None
+                    active_device_id = None
         active_target: Optional[Dict[str, Any]] = None
         if active_device_id:
             try:
@@ -2657,9 +2676,10 @@ class App:
             except RDAError:
                 # A profile can be removed by another panel instance between the two snapshots.
                 # Treat its active marker as stale while keeping the selected list usable.
-                active_device_id = None
                 with self._target_selection_lock:
-                    self._target_selection_active_device_id = None
+                    if self._target_selection_active_device_id == active_device_id:
+                        self._target_selection_active_device_id = None
+                active_device_id = None
         connected_session_ids = [str(item["session_id"]) for item in targets if item.get("connected") and item.get("session_id")]
         return {
             "scope": "current-mcp-task",
@@ -2707,7 +2727,9 @@ class App:
             # active tab may therefore be a configured device that is not currently selected for
             # broadcast commands, but it must still resolve to an existing profile.
             self.devices.get(active_device_id)
-        if active_device_id is None:
+        # An explicit empty value closes the last focused tab. Omitting the key
+        # leaves focus alone for callers that only update the checked set.
+        if active_device_id is None and "active_device_id" not in args:
             with self._target_selection_lock:
                 previous_active = self._target_selection_active_device_id
             if previous_active:
@@ -2735,9 +2757,10 @@ class App:
         with self._target_selection_lock:
             previous = list(self._target_selection)
             self._target_selection = [item for item in previous if item != device_id]
-            if self._target_selection != previous:
-                if self._target_selection_active_device_id == device_id:
-                    self._target_selection_active_device_id = self._target_selection[0] if self._target_selection else None
+            removed_focus = self._target_selection_active_device_id == device_id
+            if removed_focus:
+                self._target_selection_active_device_id = None
+            if removed_focus or self._target_selection != previous:
                 self._target_selection_updated_at = iso_now()
 
     def _resolve_batch_targets(self, args: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2821,6 +2844,10 @@ class App:
                     bool(args.get("get_pty", False)),
                 )
         else:
+            if isinstance(session, AdbSession) and args.get("as_admin"):
+                raise RDAError("ADB 不支持 SSH 提权，请使用设备当前授权的身份")
+            if isinstance(session, AdbSession) and args.get("cwd"):
+                effective_command = f"cd {shlex.quote(str(args['cwd']))} && ({effective_command})"
             result = session.exec(effective_command, timeout)
         self.audit.record(
             "exec",
@@ -2960,6 +2987,9 @@ class App:
         if name == "remote_upsert_device":
             device = self.devices.upsert(args.get("device") or {})
             return {"device": device.to_dict()}
+        if name == "remote_update_device":
+            device = self.sessions.update_profile(args)
+            return {"device": device.to_dict()}
         if name == "remote_remove_device":
             device_id = args["device_id"]
             if not bool(args.get("approved", False)):
@@ -2985,6 +3015,8 @@ class App:
                     removed_refs.append(ref)
             self.audit.record("remove_device", device_id, {"credential_refs_removed": len(removed_refs)})
             return {"device_id": device_id, "removed": True, "credentials_removed": removed_refs}
+        if name == "remote_list_usb_devices":
+            return usb_otg.discover()
         if name == "remote_list_serial_ports":
             if list_ports is None:
                 raise RDAError("pyserial is not installed")
@@ -3026,11 +3058,14 @@ class App:
         if name == "remote_proxy_start":
             if args.get("device_id") and str(args.get("device_id")) != session.device.id:
                 raise RDAError("proxy session does not belong to the selected device")
+            # Older clients choose LAN SOCKS by supplying an explicit listener.
+            if not args.get("mode") and not any(key in args for key in ("listen_host", "listen_port", "local_port")):
+                args = {**args, "mode": "ssh"}
             requested_host = str(args.get("listen_host") or "").strip()
             # A wildcard/automatic/LAN bind is an external network exposure.  Keep the guard in
             # the server as well as the panel so a direct model/tool call cannot bypass the UI
             # confirmation.  Loopback is allowed for local-only diagnostics.
-            if requested_host != "127.0.0.1" and not bool(args.get("approved", False)):
+            if args.get("mode") != "ssh" and requested_host != "127.0.0.1" and not bool(args.get("approved", False)):
                 return {
                     "needs_confirmation": True,
                     "reason": "Starting this proxy will listen on a non-loopback interface so the remote host can reach it; verify the local firewall and trusted LAN first.",
@@ -3057,6 +3092,8 @@ class App:
                 raise RDAError("proxy session does not belong to the selected device")
             return self.proxies.health_check(session.id, session, args.get("proxy_id"), int(args.get("timeout") or 15))
         if name == "remote_elevate":
+            if isinstance(session, AdbSession):
+                raise RDAError("ADB 不支持 SSH 提权")
             if not isinstance(session, SSHSession):
                 return {"session_id": session.id, "admin_active": True, "mode": "serial-console", "note": "Serial console privilege is controlled by the board login; no sudo lease is required."}
             result = session.elevate(self.credentials, args.get("credential_ref"), args.get("password"), int(args.get("remember_seconds") or session.device.sudo_timeout_sec or 900), bool(args.get("save_credential", False)))
@@ -3070,7 +3107,7 @@ class App:
             return {"session_id": session.id, "admin_active": False}
         if name == "remote_change_directory":
             if not isinstance(session, SSHSession):
-                raise RDAError("serial sessions do not expose a synchronized file workspace")
+                raise RDAError("only SSH sessions expose a synchronized file workspace")
             path = session.change_directory(args["path"], bool(args.get("sync_shell", True)))
             return {"session_id": session.id, "cwd": path}
         if name == "remote_exec":
@@ -3079,7 +3116,7 @@ class App:
             if isinstance(session, SSHSession):
                 result = session.open_shell(int(args.get("width", 120)), int(args.get("height", 36)))
             else:
-                result = {"session_id": session.id, "shell_open": True, "kind": "serial"}
+                result = {"session_id": session.id, "shell_open": True, "kind": session.kind}
             result["panel_token"] = session.panel_input_token
             return result
         if name == "remote_shell_write":
@@ -3146,14 +3183,47 @@ class App:
                 session.shell_resize(int(args["width"]), int(args["height"]))
             return {"resized": True, "width": args["width"], "height": args["height"]}
         if name == "remote_shell_close":
+            if isinstance(session, AdbSession):
+                self.sessions.disconnect(session.id)
             if isinstance(session, SSHSession) and session.shell is not None:
                 session.shell.close()
                 session.shell = None
             return {"shell_open": False}
         if name == "remote_list_files":
             if not isinstance(session, SSHSession):
-                raise RDAError("serial sessions intentionally do not provide a generic file tree")
+                raise RDAError("only SSH sessions provide an SFTP file tree")
             return session.list_files(args.get("path"))
+        if name in ("remote_transfer_start", "remote_transfer_status", "remote_transfer_cancel",
+                    "remote_drop_upload", "remote_drag_out", "remote_save_desktop"):
+            if not isinstance(session, SSHSession):
+                raise RDAError("大文件和目录传输需要 SSH 连接")
+            if not hmac.compare_digest(str(args.get("panel_token") or ""), session.panel_input_token):
+                raise RDAError("文件传输需要当前面板权限")
+            if name == "remote_drop_upload":
+                from drop_upload import dispatch
+                return dispatch(session, args)
+            with session.lock:
+                job = session.transfer
+                if name in ("remote_transfer_start", "remote_drag_out", "remote_save_desktop"):
+                    session._ensure_sftp()
+                    if job and job.active:
+                        raise RDAError("当前设备正在传输，请等待完成或先取消")
+                    if name in ("remote_drag_out", "remote_save_desktop"):
+                        if os.name != "nt":
+                            raise RDAError("当前平台不支持 Windows 桌面拖放")
+                        from windows_drag import DesktopDownload, WindowsDragJob
+                        job_type = WindowsDragJob if name == "remote_drag_out" else DesktopDownload
+                        job = job_type(session.client, args.get("kind"), args.get("remote_path"))
+                    else:
+                        job = TransferJob(session.client, args.get("direction"), args.get("kind"),
+                                          args.get("remote_path"))
+                    session.transfer = job
+                    job.start()
+                elif not job or job.job_id != args.get("job_id"):
+                    raise RDAError("找不到当前设备的传输任务")
+                elif name == "remote_transfer_cancel":
+                    job.cancel()
+                return job.snapshot()
         if name == "remote_upload":
             if not isinstance(session, SSHSession):
                 raise RDAError("file transfer is available in SSH/SFTP mode only")
@@ -3240,127 +3310,17 @@ class App:
         return {"plan": plan, "executed": results}
 
     def resource_read(self, uri: str) -> Dict[str, Any]:
-        if uri != UI_URI:
-            raise RDAError(f"unknown resource: {uri}")
-        path = Path(__file__).resolve().parent.parent / "ui" / "index.html"
-        if not path.exists():
-            raise RDAError("UI resource is not installed")
-        return {"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": path.read_text(encoding="utf-8"), "_meta": {"ui": {"prefersBorder": True, "csp": {"connectDomains": [], "resourceDomains": []}, "permissions": {"clipboardWrite": {}}}, "openai/widgetDescription": "Interactive Remote Connections workspace with device selection, terminal, SSH file tree, and drag-and-drop transfer."}}]}
+        try:
+            return mcp_transport.read_panel(uri)
+        except ValueError as exc:
+            raise RDAError(str(exc)) from exc
 
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        method = request.get("method")
-        request_id = request.get("id")
-        if method in ("notifications/initialized", "notifications/cancelled"):
-            return None
-        if method == "initialize":
-            return {"jsonrpc": "2.0", "id": request_id, "result": {"protocolVersion": request.get("params", {}).get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}, "resources": {"subscribe": False}}, "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION, "icons": [{"src": SERVER_ICON, "mimeType": "image/svg+xml", "sizes": ["any"]}]}}}
-        if method == "ping":
-            return {"jsonrpc": "2.0", "id": request_id, "result": {}}
-        if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools()}}
-        if method == "resources/list":
-            return {"jsonrpc": "2.0", "id": request_id, "result": {"resources": [{"uri": UI_URI, "name": "Remote Connections", "description": "Remote device sidebar and terminal UI", "mimeType": "text/html;profile=mcp-app", "_meta": {"ui": {"permissions": {"clipboardWrite": {}}}}}]}}
-        if method == "resources/read":
-            try:
-                return {"jsonrpc": "2.0", "id": request_id, "result": self.resource_read(request.get("params", {}).get("uri", ""))}
-            except Exception as exc:
-                return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": str(exc)}}
-        if method == "prompts/list":
-            return {"jsonrpc": "2.0", "id": request_id, "result": {"prompts": []}}
-        if method == "tools/call":
-            params = request.get("params", {})
-            name = params.get("name", "")
-            args = params.get("arguments") or {}
-            try:
-                data = self.dispatch_tool(name, args)
-                public_data = data
-                app_meta: Optional[Dict[str, Any]] = None
-                if name == "remote_proxy_start" and isinstance(data, dict) and data.get("token"):
-                    # Proxy credentials are an app concern. Keep them out of the model-visible
-                    # structured/text result while delivering them through MCP _meta to the local
-                    # panel that owns the listener.
-                    secret_keys = {"token", "endpoint", "environment", "export_command", "curl_example"}
-                    public_data = {key: value for key, value in data.items() if key not in secret_keys}
-                    app_meta = {key: data[key] for key in secret_keys if key in data}
-                    app_meta = {"remote_proxy": app_meta}
-                elif name == "remote_open_shell" and isinstance(data, dict) and data.get("panel_token"):
-                    public_data = {key: value for key, value in data.items() if key != "panel_token"}
-                    app_meta = {"remote_shell": {"panel_token": data["panel_token"]}}
-                elif name == "remote_clipboard_read" and isinstance(data, dict):
-                    # Clipboard text is sensitive local state.  This app-only response carries it
-                    # only in MCP _meta, which is consumed by the owning iframe and omitted from
-                    # the model-visible content/structuredContent payload.
-                    clipboard_text = str(data.get("text") or "")
-                    public_data = {key: value for key, value in data.items() if key != "text"}
-                    app_meta = {"remote_clipboard": {"text": clipboard_text}}
-                result = {"content": [{"type": "text", "text": json_text(public_data)}], "structuredContent": public_data}
-                if app_meta:
-                    result["_meta"] = app_meta
-                if name == "remote_open_panel":
-                    result["_meta"] = {**result.get("_meta", {}), **dict(UI_ENTRYPOINT_META)}
-                return {"jsonrpc": "2.0", "id": request_id, "result": result}
-            except Exception as exc:
-                self.audit.record(name or "unknown", None, {"error": str(exc)}, ok=False)
-                message = str(exc)
-                return {"jsonrpc": "2.0", "id": request_id, "result": {"isError": True, "content": [{"type": "text", "text": message}], "structuredContent": {"error": message}}}
-        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": f"method not found: {method}"}}
-
-
-def iter_requests() -> Iterable[Dict[str, Any]]:
-    stream = sys.stdin.buffer
-    while True:
-        first = stream.readline()
-        if not first:
-            return
-        if first.lower().startswith(b"content-length:"):
-            try:
-                length = int(first.split(b":", 1)[1].strip())
-            except Exception:
-                continue
-            while True:
-                header = stream.readline()
-                if not header or header in (b"\r\n", b"\n"):
-                    break
-            payload = stream.read(length)
-            if not payload:
-                return
-            try:
-                value = json.loads(payload.decode("utf-8"))
-                if isinstance(value, dict):
-                    yield value
-            except Exception:
-                continue
-        else:
-            try:
-                value = json.loads(first.decode("utf-8"))
-                if isinstance(value, dict):
-                    yield value
-            except Exception:
-                continue
+        return mcp_transport.handle(self, request, list_tools=tools)
 
 
 def main() -> int:
-    # MCP payloads are UTF-8 even when the host Windows console uses a legacy code page.
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    app = App()
-    try:
-        for request in iter_requests():
-            try:
-                response = app.handle(request)
-                if response is not None:
-                    sys.stdout.write(json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n")
-                    sys.stdout.flush()
-            except Exception as exc:  # Keep the protocol alive after an unexpected handler failure.
-                response = {"jsonrpc": "2.0", "id": request.get("id"), "error": {"code": -32603, "message": str(exc)}}
-                sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
-    finally:
-        app.close()
-    return 0
+    return mcp_transport.run_stdio(App, iter_requests)
 
 
 if __name__ == "__main__":

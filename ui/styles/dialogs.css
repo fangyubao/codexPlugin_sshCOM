@@ -1,0 +1,31 @@
+dialog {
+  margin:auto; padding:20px; width:min(438px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto;
+  border:1px solid var(--strong-line); border-radius:15px; color:var(--text); background:var(--panel); box-shadow:0 20px 90px var(--shadow);
+}
+dialog::backdrop { background:#05080e80; backdrop-filter:blur(3px); }
+dialog form { display:grid; gap:13px; grid-template-columns:minmax(0,1fr); }
+dialog h3 { margin:0; font-size:16px; font-weight:600; }
+dialog p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+dialog label, .password-field { display:grid; gap:6px; font-size:12px; color:var(--muted); min-width:0; }
+label.inline { display:flex; }
+.inline input { flex:none; }
+.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.form-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:5px; }
+.form-actions button { min-width:74px; }
+#device-dialog { width:min(500px,calc(100vw - 24px)); padding:0; scroll-padding:65px 0; }
+#device-form { padding:0 20px; }
+#device-form .dialog-title, #device-form .form-actions { position:sticky; z-index:1; background:var(--panel); padding:13px 0; }
+#device-form .dialog-title { top:0; justify-content:space-between; border-bottom:1px solid var(--line); }
+#device-close { padding:0; width:30px; margin-right:-4px; font-size:19px; line-height:1; color:var(--muted); background:transparent; border-color:transparent; }
+#device-form :is(input,select):disabled { color:var(--muted); background:var(--panel2); cursor:not-allowed; }
+#edit-connected, #edit-password-note { line-height:1.55; padding:8px 10px; background:var(--panel2); border-radius:7px; }
+#device-form .form-actions { bottom:0; margin:0; border-top:1px solid var(--line); }
+#device-form :is(#ssh-fields,#serial-fields,#adb-fields) { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+#usb-status { white-space:pre-line; overflow-wrap:anywhere; }
+.password-entry { position:relative; }
+.password-entry input { padding-right:46px; }
+.password-entry button { position:absolute; right:3px; top:50%; transform:translateY(-50%); min-height:25px; padding:1px 6px; color:var(--accent); background:transparent; border-color:transparent; }
+.password-entry input::-ms-reveal { display:none; }
+.error-detail { overflow:auto; max-height:220px; }
+.batch-results { margin:0; max-height:260px; overflow:auto; white-space:pre-wrap; border:1px solid var(--line); border-radius:7px; background:var(--bg); padding:10px; color:var(--muted); font:12px/1.45 var(--mono); }
+#batch-dialog { width:min(550px,calc(100vw - 24px)); }

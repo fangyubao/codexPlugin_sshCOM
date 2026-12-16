@@ -1,0 +1,16 @@
+{
+  "name": "remote-device-panel",
+  "version": "0.4.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node --test --test-concurrency=1 ../scripts/test-device-dialog.js ../scripts/test-remote-workspace.js",
+    "test:drag": "node --test --test-concurrency=1 ../scripts/test-drag-roundtrip.js ../scripts/test-drag-upload.js"
+  },
+  "devDependencies": {
+    "rollup": "4.71.1",
+    "playwright": "1.62.1"
+  }
+}

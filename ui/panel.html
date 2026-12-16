@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>远程连接 {{version}} · Remote Connections</title>
+  <!-- styles -->
+</head>
+<body>
+  <div class="app" id="app">
+    <header>
+      <button class="icon-button" id="toggle-devices" title="设备列表" aria-label="设备列表" aria-controls="sidebar" data-icon="sidebar"></button>
+      <span class="brand" data-icon="terminal"></span>
+      <strong>远程连接 <small>{{version}}</small></strong>
+      <div class="bridge"><span class="dot" id="global-dot"></span><span id="bridge-status">正在连接…</span></div>
+      <span class="spacer"></span>
+      <button class="icon-button" id="refresh" title="刷新设备" aria-label="刷新设备" data-icon="refresh"></button>
+      <button class="icon-button" id="dock" title="在 Codex 侧边打开" aria-label="在侧栏打开" data-icon="expand" hidden></button>
+      <button class="icon-button" id="theme" title="切换配色" aria-label="切换配色"></button>
+      <button class="primary" id="add" data-icon="plus" aria-label="新建设备"><span>新建设备</span></button>
+    </header>
+    <button id="shade" type="button" tabindex="-1" aria-label="收起设备列表"></button>
+    <aside id="sidebar" aria-label="设备与网络">
+      <div class="aside-head">
+        <strong>我的设备</strong><span id="device-count">0</span><span class="spacer"></span>
+        <label class="select-all" title="全选当前搜索结果"><input id="select-all" type="checkbox">全选</label>
+        <button class="icon-button" id="dismiss" title="收起设备列表" aria-label="收起设备列表" data-icon="close"></button>
+      </div>
+      <label class="search" data-icon="search">
+        <input id="device-search" type="search" aria-label="搜索设备" placeholder="搜索名称、主机或端口" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="selection-actions" id="selection-actions" hidden>
+        <button id="connect-selected" disabled>连接所选</button>
+        <button id="batch-command" data-icon="layers" disabled>批量命令</button>
+      </div>
+      <div id="device-saved" role="status" hidden></div>
+      <div class="device-list" id="device-list"><div class="empty">正在读取设备…</div></div>
+      <div class="agent-scope" data-icon="focus"><div><strong>Agent 目标</strong><div id="agent-scope" role="status">未选择设备</div></div></div>
+      <section class="proxy-panel" aria-label="本机 VPN/代理转发">
+        <div class="panel-head">
+          <strong data-icon="network">本机网络共享</strong>
+          <span class="status proxy-status" id="proxy-status">未启用</span>
+          <button class="icon-button" id="proxy-refresh" type="button" title="刷新转发状态" aria-label="刷新转发状态" data-icon="refresh"></button>
+        </div>
+        <div class="note" id="proxy-route">连接 SSH 后可共享本机 VPN 或代理</div>
+        <div class="proxy-actions">
+          <input id="vpn-ip" autocomplete="off" spellcheck="false" placeholder="VPN IPv4（可选）" title="留空时自动使用本机代理或路由" aria-label="VPN 网卡 IPv4（可选）">
+          <button id="proxy-start" disabled>启用</button>
+          <button id="proxy-stop" disabled hidden>停止</button>
+        </div>
+        <div class="proxy-details" id="proxy-details" hidden>
+          <div class="proxy-actions"><button id="proxy-copy">复制代理地址</button><button id="proxy-apply" disabled>应用到终端</button></div>
+          <div class="note" id="proxy-warning"></div>
+        </div>
+      </section>
+    </aside>
+    <main>
+      <div class="session-tabs-row" aria-label="远程终端标签栏">
+        <div class="session-tabs" id="session-tabs" role="tablist" aria-label="远程终端标签"></div>
+        <button class="session-tab-new" id="new-terminal" type="button" title="新建终端标签（选择或添加远程设备）" aria-label="新建终端标签" data-icon="plus"></button>
+        <button class="icon-button" id="focus-mode" data-icon="expand" title="专注终端" aria-label="专注终端" disabled></button>
+      </div>
+      <div class="toolbar" id="toolbar" hidden>
+        <div class="view-tabs" id="view-tabs" aria-label="工作区视图">
+          <button type="button" class="active" data-view="terminal" data-icon="terminal">终端</button>
+          <button type="button" data-view="files" data-icon="folder">文件</button>
+        </div>
+        <span class="active-target" id="target">未选择设备</span>
+        <span class="spacer"></span>
+        <button id="privilege" disabled>管理员</button>
+        <button id="disconnect" data-icon="power" disabled>断开</button>
+      </div>
+      <section class="landing" id="landing">
+        <div class="landing-content">
+          <svg class="board" viewBox="0 0 240 124" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <g opacity=".45">
+              <path d="M14 62h56m-46-30h18l16 16h16m-48 41h16l12-12h20M226 62h-56m46-30h-18l-16 16h-16m48 41h-16l-12-12h-20"/>
+              <circle cx="11" cy="62" r="3"/><circle cx="21" cy="32" r="3"/><circle cx="23" cy="89" r="3"/>
+              <circle cx="229" cy="62" r="3"/><circle cx="219" cy="32" r="3"/><circle cx="217" cy="89" r="3"/>
+            </g>
+            <path d="M90 17V9m12 8V9m12 8V9m12 8V9m12 8V9m12 8V9m-60 98v8m12-8v8m12-8v8m12-8v8m12-8v8m12-8v8" stroke-width="3"/>
+            <rect x="71" y="17" width="98" height="90" rx="14" fill="var(--panel)"/>
+            <rect x="80" y="26" width="80" height="72" rx="8" fill="currentColor" fill-opacity=".08" stroke-opacity=".35"/>
+            <g stroke-width="5"><path d="m100 50 12 12-12 12m20 0h20"/></g>
+            <circle cx="151" cy="35" r="2" fill="currentColor"/>
+          </svg>
+          <h1 id="welcome-title">连接远程设备</h1>
+          <p id="welcome-note">选择已保存的设备，或新建连接</p>
+          <div class="quick-create" id="quick-create">
+            <button data-kind="ssh" data-icon="server">SSH 主机</button>
+            <button data-kind="serial" data-icon="plug">串口</button>
+            <button data-kind="adb" data-icon="usb">USB OTG</button>
+          </div>
+          <button id="connect" class="primary" disabled hidden>连接</button>
+          <button id="browse" data-icon="sidebar">我的设备</button>
+          <p id="connection-error" role="alert" hidden></p>
+        </div>
+      </section>
+      <div class="workspace" id="workspace" data-view="terminal" hidden>
+        <section class="explorer" id="explorer">
+          <div class="panel-head">
+            <strong data-icon="folder">远程文件</strong>
+            <button class="icon-button" title="上级目录" aria-label="上级目录" id="up" data-icon="up"></button>
+            <button class="icon-button" title="刷新文件" aria-label="刷新文件" id="reload-files" data-icon="refresh"></button>
+          </div>
+          <div class="path" id="cwd">未连接</div>
+          <div class="tree" id="tree"><div class="empty">SSH 连接后显示文件目录</div></div>
+          <div class="transfer-actions">
+            <button id="upload-file" type="button" data-icon="upload" disabled>上传文件</button>
+            <button id="upload-directory" type="button" disabled>上传文件夹</button>
+          </div>
+          <div class="note" id="transfer-progress"><span id="transfer-description" role="status">大文件和目录使用 SSH 流式传输</span> <button id="transfer-cancel" hidden type="button">取消</button></div>
+          <div id="download-retry" hidden>
+            <button type="button" id="save-desktop" data-icon="download">保存到桌面</button>
+            <button type="button" id="save-elsewhere">选择位置</button>
+          </div>
+          <div class="drop-zone" id="upload-drop" data-icon="upload">拖入文件或文件夹上传</div>
+          <div class="drop-zone" id="download-drop" data-icon="download">拖入远程文件或目录下载</div>
+        </section>
+        <section class="terminal-wrap">
+          <div class="terminal" id="terminal" tabindex="0" role="log" aria-label="远程终端输出"></div>
+          <textarea id="terminal-ime" tabindex="-1" aria-label="远程终端输入法接收区" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          <div class="terminal-context-menu" id="terminal-context-menu" role="menu" aria-label="终端菜单" hidden>
+            <button id="terminal-menu-copy" type="button" role="menuitem" disabled>复制</button>
+            <button id="terminal-menu-paste" type="button" role="menuitem">粘贴</button>
+            <div class="menu-separator" role="separator"></div>
+            <button id="terminal-menu-select-all" type="button" role="menuitem">全选</button>
+          </div>
+        </section>
+      </div>
+      <footer>
+        <span id="session-status" class="status">未连接</span>
+        <span id="sftp-status" class="status"></span>
+        <span id="terminal-encoding" class="status"></span>
+        <span id="terminal-size"></span>
+        <span class="spacer"></span>
+        <button id="scope-link" data-icon="focus" title="查看 Agent 目标"><span id="scope-summary"></span></button>
+        <button id="network-link" data-icon="network" title="本机 VPN/代理转发" aria-label="本机 VPN/代理转发">VPN</button>
+      </footer>
+    </main>
+  </div>
+  <!-- dialogs -->
+  <!-- script -->
+</body>
+</html>

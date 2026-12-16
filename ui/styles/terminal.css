@@ -1,0 +1,47 @@
+.drop-zone.over { border-color:var(--accent); color:var(--text); background:color-mix(in srgb,var(--accent) 14%,transparent); }
+.terminal-wrap { position:relative; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; overscroll-behavior:none; background:#101216; }
+.terminal { --bg:#101216; --text:#e7e9ed; --muted:#9ca5b2; --danger:#ff8b89; --accent:#abc4ff; color:var(--text); flex:1 1 auto; min-height:0; height:0; overflow:auto; overflow-anchor:none; scroll-behavior:auto; padding:13px 15px; font:13px/1.55 var(--mono); white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; tab-size:8; user-select:text; -webkit-user-select:text; }
+.terminal ::selection { background:#3c527b; color:white; }
+.terminal { font-variant-ligatures:none; }
+.terminal, .terminal * { user-select:text; -webkit-user-select:text; }
+/* Keep each logical row as a block-level line box.  Inline rows that contain many ANSI
+   spans can otherwise be re-shaped by WebView2 while a large paste is arriving, making
+   adjacent glyphs paint on top of one another.  The text still wraps at the panel edge. */
+.terminal-content { display:block; width:100%; min-width:100%; min-height:100%; }
+.terminal:focus { outline:1px solid color-mix(in srgb,var(--accent) 54%,transparent); outline-offset:-2px; }
+/* MobaXterm/xterm-style IME sink: it is not a visible command bar.  Keep a real, laid-out,
+   focusable editing surface for Windows IME; a non-zero opacity avoids WebView/TSF treating a
+   fully transparent textarea as a non-IME target while transparent paint keeps it invisible. */
+#terminal-ime { position:absolute; inset:0; z-index:2; width:100%; height:100%; min-height:0; max-height:100%; display:block; margin:0; padding:0; border:0; outline:0; resize:none; overflow:hidden; color:transparent; background:transparent; caret-color:transparent; opacity:.01; pointer-events:none; }
+.terminal-wrap:focus-within .terminal .terminal-cursor { opacity:1; }
+.terminal .line { display:block; min-height:1.45em; line-height:inherit; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; }
+.terminal .line > span { white-space:inherit; }
+.terminal .line.cmd { color:var(--accent); }
+.terminal .line.err { color:var(--danger); }
+.terminal .line.info { color:var(--muted); }
+.terminal .ansi-bold { font-weight:700; }
+.terminal .ansi-dim { opacity:.72; }
+.terminal .ansi-italic { font-style:italic; }
+.terminal .ansi-underline { text-decoration:underline; text-underline-offset:2px; }
+/* Keep the PTY insertion point visible even when the remote shell has not echoed a
+   character yet.  This is intentionally a block cursor, like MobaXterm/xterm, so
+   horizontal navigation has an obvious anchor. */
+.terminal .terminal-cursor { display:inline-block; min-width:.62em; height:1.25em; line-height:inherit; box-sizing:border-box; vertical-align:-.2em; color:var(--bg); background:var(--accent); opacity:.9; animation:terminal-cursor-blink 1s steps(1,end) infinite; pointer-events:none; }
+.terminal:focus .terminal-cursor { opacity:1; }
+@keyframes terminal-cursor-blink { 0%,48% { opacity:1; } 49%,100% { opacity:.52; } }
+@media (prefers-reduced-motion:reduce) { .terminal .terminal-cursor { animation:none; } }
+.terminal .token-command { color:#73daca; font-weight:600; }
+.terminal .token-option { color:#e6b85c; }
+.terminal .token-path { color:#7aa2f7; }
+.terminal .token-file-source { color:#78d6c6; }
+.terminal .token-file-config { color:#e6b85c; }
+.terminal .token-file-data { color:#b99bf7; }
+.terminal .token-file-image { color:#e58ab4; }
+.terminal .token-file-archive { color:#f19a6b; }
+.terminal .token-file-binary { color:#a9b1bc; }
+.terminal-context-menu { position:absolute; z-index:20; min-width:142px; display:grid; gap:2px; padding:4px; border:1px solid var(--line); border-radius:7px; background:var(--panel); box-shadow:0 10px 28px #000b; }
+.terminal-context-menu[hidden] { display:none; }
+.terminal-context-menu button { width:100%; padding:6px 9px; border:0; border-radius:4px; text-align:left; color:var(--text); white-space:nowrap; }
+.terminal-context-menu button:hover { background:color-mix(in srgb,var(--accent) 20%,transparent); }
+.terminal-context-menu button:disabled { color:var(--muted); opacity:.55; }
+.terminal-context-menu .menu-separator { height:1px; margin:3px 2px; background:var(--line); }

@@ -1,7 +1,7 @@
 {
   "name": "remote-device-agent",
-  "version": "0.1.0+codex.20260908133924",
-  "description": "Connect Codex to Linux hosts and ARM boards over SSH or serial, with a remote terminal, file workspace, and serial-to-SSH bootstrap workflow.",
+  "version": "0.4.2+codex.20261216142400",
+  "description": "Connect to Linux hosts and ARM boards over SSH, serial or USB ADB. Includes a terminal, SSH network sharing and streaming folder transfers.",
   "author": {
     "name": "Local developer"
   },
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Remote Device Agent",
     "shortDescription": "Develop on Linux and ARM devices from Codex.",
-    "longDescription": "Connect to multiple Linux hosts and boards over SSH or serial, inspect remote files, transfer project files, run commands, and bootstrap SSH on a newly provisioned board.",
+    "longDescription": "Open SSH, serial and USB ADB terminals, browse remote files, stream project folders, share this computer's network over SSH, and bootstrap SSH on a new board.",
     "developerName": "Local developer",
     "category": "Developer Tools",
     "composerIcon": "./assets/remote-device.svg",

@@ -69,6 +69,31 @@ class BatchTargetTests(unittest.TestCase):
         self.assertEqual(cleared["selection"]["selected_count"], 0)
         self.assertEqual(cleared["selection"]["active_device_id"], "one")
 
+    def test_closing_last_focused_tab_does_not_promote_checked_device(self):
+        self._device("focused")
+        self._device("checked")
+        self.app.dispatch_tool("remote_set_target_selection", {
+            "device_ids": ["checked"], "active_device_id": "focused",
+        })
+        self.app.dispatch_tool("remote_set_target_selection", {
+            "device_ids": ["checked"], "active_device_id": "",
+        })
+        listed = self.app.dispatch_tool("remote_list_devices", {})
+        self.assertIsNone(listed["active_target"])
+        self.assertIsNone(listed["active_device_id"])
+        self.assertEqual(listed["selected_device_ids"], ["checked"])
+
+    def test_removing_active_device_clears_focus_without_retargeting(self):
+        self._device("a")
+        self._device("b")
+        self.app.dispatch_tool("remote_set_target_selection", {
+            "device_ids": ["a", "b"], "active_device_id": "a",
+        })
+        self.app.dispatch_tool("remote_remove_device", {"device_id": "a", "approved": True})
+        listed = self.app.dispatch_tool("remote_list_devices", {})
+        self.assertIsNone(listed["active_target"])
+        self.assertEqual(listed["selected_device_ids"], ["b"])
+
     def test_batch_runs_selected_sessions_in_order_and_isolates_failure(self):
         devices = [self._device(name) for name in ("a", "b", "c")]
         calls = []

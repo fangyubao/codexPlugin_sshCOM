@@ -1,0 +1,50 @@
+  <dialog id="device-dialog" aria-labelledby="device-title">
+    <form method="dialog" id="device-form">
+      <div class="dialog-title"><h3 id="device-title">新建设备</h3><button type="button" id="device-close" aria-label="关闭添加设备窗口" title="取消并关闭 (Esc)">×</button></div>
+      <div class="form-grid"><label>名称<input name="name" required placeholder="ARM-Board-01"></label><label>类型<select name="kind"><option value="ssh">SSH</option><option value="serial">串口</option><option value="adb">USB OTG · ADB</option></select></label></div>
+      <div class="note" id="edit-connected" hidden>编辑会保留当前会话。更改连接地址、账号或端口参数前，请先断开这台设备。</div>
+      <div id="ssh-fields">
+        <div class="form-grid"><label>主机<input name="host" placeholder="host.example"></label><label>端口<input name="port" type="number" min="1" max="65535" value="22"></label></div>
+        <div class="note" id="edit-password-note" hidden>留空保留原密码。填写新密码并勾选“记住”即可替换本机记录，未勾选则仅使用一次。不会修改远端系统密码。</div>
+        <div class="form-grid">
+          <label>用户名<input name="username" placeholder="developer"></label>
+          <div class="password-field"><label for="device-password">密码（可选）</label>
+            <div class="password-entry"><input id="device-password" name="password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off"><button type="button" aria-controls="device-password" data-secret-label="SSH 密码">显示</button></div>
+          </div>
+        </div>
+        <label class="inline"><input name="remember_password" type="checkbox">记住 SSH 密码（保存到本机凭据库）</label>
+        <div class="form-grid">
+          <label>管理员账号（可选）<input name="admin_username" placeholder="sudo 当前用户"></label>
+          <div class="password-field"><label for="device-admin-password">管理员密码（可选）</label>
+            <div class="password-entry"><input id="device-admin-password" name="admin_password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off"><button type="button" aria-controls="device-admin-password" data-secret-label="管理员密码">显示</button></div>
+          </div>
+        </div>
+        <label class="inline"><input name="remember_admin" type="checkbox">记住管理员密码（否则仅保留到首次提权）</label>
+        <label>工作目录<input name="workspace" value="~"></label>
+        <div class="note">未记住的密码只在本次面板中使用，首次连接或提权后清除。管理员权限可随时锁定。</div>
+      </div>
+      <div id="serial-fields" hidden><div class="form-grid"><label>串口<input name="serial_port" placeholder="/dev/ttyUSB0"></label><label>波特率<input name="baud_rate" type="number" value="115200"></label></div><div class="form-grid"><label>数据位<input name="data_bits" type="number" value="8"></label><label>校验<select name="parity"><option>N</option><option>E</option><option>O</option></select></label></div><div class="note">串口用于初始化、救援和调试，不提供通用文件大纲。</div></div>
+      <div id="adb-fields" hidden>
+        <div class="note">开发板需启用 USB 设备模式和 ADB 调试。若枚举为虚拟串口，请选“串口”。</div>
+        <button id="usb-refresh" type="button">检测 USB 设备</button>
+        <div class="note" id="usb-status" role="status"></div>
+        <label>已连接的设备<select id="usb-devices"><option value="">检测后选择设备</option></select></label>
+        <label>ADB 序列号<input name="adb_serial" required pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]{0,159}" placeholder="可手动填写 adb devices 显示的序列号"></label>
+        <div class="note">Loader / Maskrom 仅识别，不提供终端或写入固件。</div>
+      </div>
+      <div class="form-actions"><button type="button" id="device-cancel">取消</button><button type="submit" id="device-save" class="primary" value="default">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm-dialog"><form method="dialog"><h3 id="confirm-title">需要确认</h3><p id="confirm-text"></p><div class="form-actions"><button value="cancel">取消</button><button class="primary" id="confirm-ok" value="default">继续</button></div></form></dialog>
+  <dialog id="secret-dialog" aria-labelledby="secret-title">
+    <form method="dialog" id="secret-form">
+      <h3 id="secret-title">输入凭据</h3><p class="note" id="secret-note"></p>
+      <div class="password-field"><label for="secret-input">密码</label>
+        <div class="password-entry"><input id="secret-input" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus><button type="button" aria-controls="secret-input" data-secret-label="密码">显示</button></div>
+      </div>
+      <label class="inline" id="secret-remember-row"><input id="secret-remember" type="checkbox">记住到本机凭据库</label>
+      <div class="form-actions"><button type="button" id="secret-cancel">取消</button><button type="submit" class="primary" value="default">继续</button></div>
+    </form>
+  </dialog>
+  <dialog id="batch-dialog"><form id="batch-form"><h3>在所选设备上执行命令</h3><p class="note" id="batch-summary">仅对已连接的所选设备执行。高风险命令仍会要求确认。</p><label>命令<textarea id="batch-command-input" required spellcheck="false" placeholder="例如：uname -a"></textarea></label><div class="form-grid"><label>超时（秒）<input id="batch-timeout" type="number" min="1" max="3600" value="60"></label><label class="inline"><input id="batch-admin" type="checkbox">使用各会话已激活的管理员权限</label></div><pre class="batch-results" id="batch-results" hidden></pre><div class="form-actions"><button type="button" id="batch-close">关闭</button><button class="primary" type="submit" id="batch-run">执行</button></div></form></dialog>
+  <dialog id="error-dialog"><form method="dialog" id="error-form"><h3 id="error-title">操作失败</h3><p class="error-detail" id="error-text"></p><div class="form-actions"><button class="primary" value="default">关闭</button></div></form></dialog>

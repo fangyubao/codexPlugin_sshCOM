@@ -69,13 +69,13 @@ class MultiDeviceUIContractTests(unittest.TestCase):
         self.assertIn('tab.setAttribute("role", "tab")', self.html)
         self.assertIn('tab.setAttribute("aria-selected", state.activeWorkspace === workspace ? "true" : "false")', self.html)
         self.assertIn('tab.dataset.deviceId = device.id || ""', self.html)
-        self.assertIn('tab.onclick = () => selectDevice(device)', self.html)
+        self.assertRegex(self.html, r'tab\.onclick = \(\) => selectDevice(?:\$\d+)?\(device\)')
         self.assertIn('title="新建终端标签（选择或添加远程设备）"', self.html)
 
     def test_new_terminal_action_opens_and_connects_a_real_profile(self):
         """The plus action must create a usable PTY-backed tab, not a dead label."""
-        self.assertIn("const opened = await selectDevice(device)", self.html)
-        self.assertIn("const connected = await connect()", self.html)
+        self.assertRegex(self.html, r"const opened = await selectDevice(?:\$\d+)?\(device\)")
+        self.assertRegex(self.html, r"const connected = await connect(?:\$\d+)?\(\)")
         self.assertIn("终端标签已创建，但", self.html)
 
     def test_workspace_and_batch_operations_are_session_bound(self):
@@ -178,7 +178,7 @@ class MultiDeviceUIContractTests(unittest.TestCase):
         self.assertRegex(self.html, r"\.app\s*\{[^}]*grid-template-rows:40px minmax\(0,1fr\)")
         self.assertRegex(self.html, r"aside\s*\{[^}]*min-height:0[^}]*overflow:auto")
         self.assertRegex(self.html, r"\.explorer\s*\{[^}]*min-height:0[^}]*overflow:hidden")
-        self.assertIn("grid-template-rows:40px 34px minmax(0,1fr)", self.html)
+        self.assertIn("grid-template-rows:34px 36px minmax(0,1fr) 27px", self.html)
         self.assertIn("flex-wrap:nowrap", self.html)
         self.assertIn("overflow-x:auto", self.html)
         self.assertIn("white-space:pre-wrap", self.html)
@@ -209,8 +209,8 @@ class MultiDeviceUIContractTests(unittest.TestCase):
         self.assertIn('["input", handleImeInput]', self.html)
         self.assertIn("document.addEventListener(eventName, routeTerminalImeEvent, true);", self.html)
         self.assertIn("event.target !== terminalIme && !path.includes(terminalIme)", self.html)
-        self.assertIn('$("terminal").onmousedown = focusTerminalSurface;', self.html)
-        self.assertIn('$("terminal").onfocus = focusTerminalSurface;', self.html)
+        self.assertIn('$("terminal").onmousedown = beginTerminalSelection;', self.html)
+        self.assertIn('$("terminal").onfocus = () => { state.terminalFocus = true;', self.html)
         self.assertRegex(self.html, r"function\s+selectedTerminalText\b")
         self.assertRegex(self.html, r"function\s+copySelectedTerminalText\b")
         self.assertIn('document.execCommand("copy")', self.html)

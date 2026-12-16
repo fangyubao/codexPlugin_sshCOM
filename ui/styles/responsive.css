@@ -1,0 +1,74 @@
+/* A narrow Codex panel keeps the whole terminal viewport while the drawer is closed. */
+@media (max-width:990px) {
+  .view-tabs { display:flex; flex:none; }
+  .workspace { grid-template-columns:minmax(0,1fr); }
+  .workspace[data-view="files"]:has(.explorer:not(.hidden)) .terminal-wrap { display:none; }
+  .workspace[data-view="terminal"] .explorer { display:none; }
+  .explorer { border-right:0; }
+  .active-target { max-width:28vw; }
+}
+@media (max-width:760px) {
+  .app { grid-template-columns:minmax(0,1fr); grid-template-rows:40px minmax(0,1fr); }
+  header { gap:3px; padding:0 8px; }
+  header strong { font-size:13px; }
+  .brand { display:none; }
+  .bridge { border:0; margin-left:5px; padding:0; }
+  .bridge .dot { width:6px; height:6px; }
+  .live main { grid-template-rows:36px 40px minmax(0,1fr) 29px; }
+  main { grid-template-rows:36px 0 minmax(0,1fr) 29px; }
+  .toolbar { padding:0 8px; gap:6px; }
+  .toolbar button { font-size:12px; }
+  .session-tabs-row { padding-right:5px; }
+  .session-tab { max-width:min(180px,56vw); }
+  #browse, #dismiss { display:flex; }
+  aside { display:none; }
+  .app.drawer aside { display:flex; position:fixed; z-index:40; top:40px; bottom:0; left:0; width:min(325px,92vw); box-shadow:12px 6px 30px var(--shadow); }
+  .app.drawer #shade { display:block; position:fixed; inset:40px 0 0; z-index:35; background:#05080e66; border:0; border-radius:0; }
+  .aside-head { padding:8px 10px 8px 15px; }
+  .device-list { flex-basis:90px; }
+  .landing-content { padding-bottom:2vh; }
+  .landing { padding:12px; }
+  .quick-create button { padding:8px 9px; gap:5px; }
+  .quick-create { gap:6px; }
+}
+@media (max-width:550px) {
+  .active-target, #terminal-size, #terminal-encoding { display:none; }
+  footer { padding:0 6px 0 10px; gap:5px; }
+  #sftp-status { overflow:hidden; text-overflow:ellipsis; }
+  .toolbar button { padding:4px 8px; }
+  .terminal-wrap .terminal { padding:9px; }
+  #add { width:29px; min-height:28px; padding:0; }
+  #add span { display:none; }
+}
+@media (max-width:425px) {
+  .form-grid { grid-template-columns:minmax(0,1fr); }
+  #device-form { padding:0 13px; }
+  #device-form .dialog-title, #device-form .form-actions { padding:8px 0; }
+  #privilege::before { display:none; }
+  .toolbar button { padding:4px 6px; gap:4px; }
+  .toolbar .icon { width:14px; }
+  #bridge-status { display:none; }
+  h1 { font-size:18px; }
+  .quick-create button { flex-direction:column; min-width:76px; }
+}
+@media (max-width:335px) {
+  .toolbar .icon { display:none; }
+  header { padding:0 4px; gap:1px; }
+  .quick-create button { min-width:67px; }
+}
+@media (max-height:540px) {
+  .board { width:116px; margin:0; }
+  .landing-content { padding:0; }
+  .landing p { margin:3px 0 12px; }
+  .explorer { overflow-y:auto; }
+  .tree { flex:1 0 100px; }
+  .agent-scope { margin:4px 13px 10px; }
+}
+@media (max-height:390px) {
+  .board { display:none; }
+  .live main { grid-template-rows:34px 36px minmax(0,1fr) 27px; }
+  .app { grid-template-rows:40px minmax(0,1fr); }
+  .landing { padding:8px; }
+  #browse { margin-top:4px; }
+}
+@media (max-height:170px) { #device-form .form-actions { position:static; } }

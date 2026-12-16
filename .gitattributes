@@ -1,0 +1,3 @@
+ui/index.html linguist-generated=true text eol=lf
+ui/package-lock.json linguist-generated=true text eol=lf
+ui/src/**/*.js text eol=lf

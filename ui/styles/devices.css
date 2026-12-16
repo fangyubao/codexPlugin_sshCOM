@@ -1,0 +1,41 @@
+aside { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:auto; background:var(--panel); border-right:1px solid var(--line); }
+.aside-head { flex:none; padding:19px 16px 13px; }
+#device-count { color:var(--muted); font:12px var(--mono); padding:2px 6px; border-radius:5px; background:var(--panel2); }
+.select-all { cursor:pointer; color:var(--muted); font-size:12px; }
+.search { flex:none; position:relative; margin:0 13px 10px; }
+.search .icon { position:absolute; left:10px; color:var(--faint); }
+.search input[type=search] { padding:7px 9px 7px 33px; font-size:12px; border-color:var(--line); }
+.selection-actions, .transfer-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:0 13px 9px; }
+.selection-actions button, .transfer-actions button { gap:4px; padding:5px 2px; }
+.device-list { padding:0 8px; flex:1 0 100px; overflow:auto; }
+#device-saved { font-size:12px; line-height:1.5; color:var(--good); margin:0 14px 8px; overflow-wrap:anywhere; }
+.device-list.no-match::after { display:block; padding:14px; color:var(--muted); text-align:center; content:"没有匹配的设备"; }
+.device { padding:11px 5px 11px 8px; display:flex; align-items:center; gap:7px; border:1px solid transparent; margin:2px 0; border-radius:9px; cursor:pointer; }
+.device:hover { background:var(--hover); }
+.device.active { background:var(--highlight); border-color:color-mix(in srgb,var(--accent) 24%,transparent); }
+.device.active .name { color:var(--accent); }
+.device .info { min-width:0; flex:1; }
+.device .name,.device .meta,.tab-name,.active-target,.entry .name,.path,#agent-scope { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.device .name { font-size:13px; font-weight:600; }
+.device .meta { font:11.5px/1.4 var(--mono); margin-top:4px; color:var(--muted); }
+.device .kind { font:11px var(--mono); text-transform:uppercase; color:var(--muted); }
+.device-actions { display:flex; flex:none; gap:2px; }
+.device-actions button { padding:0; width:26px; min-height:28px; }
+.device-edit:hover:not(:disabled),.device-edit:focus-visible { color:var(--accent); }
+.device-delete:hover:not(:disabled),.tab-close:hover:not(:disabled),#disconnect:hover:not(:disabled),#proxy-stop { color:var(--danger); }
+.device .icon { width:15px; height:15px; }
+.device.selected:not(.active) { background:color-mix(in srgb,var(--highlight) 55%,transparent); }
+.agent-scope { flex:none; margin:10px 13px 14px; gap:10px; padding:10px 11px; background:var(--panel2); border-radius:9px; color:var(--muted); font-size:12px; }
+.agent-scope .icon { align-self:flex-start; color:var(--accent); width:17px; height:17px; }
+.agent-scope strong { color:var(--text); }
+.agent-scope div { min-width:0; }
+#agent-scope { margin-top:3px; white-space:normal; overflow-wrap:anywhere; max-height:54px; overflow:auto; }
+.proxy-panel { flex:none; padding:10px 15px 16px; border-top:1px solid var(--line); }
+.panel-head strong { flex:1; }
+.panel-head strong .icon { color:var(--muted); }
+#proxy-route { margin:4px 0 11px; }
+#vpn-ip { flex:1; font-size:12px; }
+#proxy-start:enabled { color:var(--accent); background:var(--highlight); }
+.proxy-details { margin-top:8px; }
+.proxy-details button { flex:1; }
+#proxy-warning { margin-top:5px; color:var(--warn); }

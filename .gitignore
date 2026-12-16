@@ -6,6 +6,9 @@ transfers/
 
 # Local runtime state and credentials (never commit these).
 devices.json
+devices.lock
+devices.tmp
+devices.*.tmp
 credentials.json
 audit.jsonl
 known_hosts
