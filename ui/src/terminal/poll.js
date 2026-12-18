@@ -5,11 +5,17 @@ import { syncActiveWorkspace, terminal } from "../workspace.js";
 let onShellDisconnect;
 function setShellDisconnectHandler(handler) { onShellDisconnect = handler; }
 
+// A UART has a single input/output stream, unlike SSH or USB ADB.
+export function serialReserved(workspace) {
+  const session = workspace?.session;
+  return session?.kind === "serial" && (workspace.xpraSerialSession === session.session_id || session.xpra_agent_busy);
+}
+
 async function pollShell(workspace = state.activeWorkspace) {
   if (!workspace) return;
   const session = workspace.session;
   const sessionId = session?.session_id;
-  if (!session || workspace.polling) return;
+  if (!session || workspace.polling || serialReserved(workspace)) return;
   const now = Date.now();
   const minimumDelay = workspace === state.activeWorkspace ? 55 : 300;
   if (now - (workspace.lastShellPollAt || 0) < minimumDelay) return;
@@ -31,12 +37,26 @@ async function pollShell(workspace = state.activeWorkspace) {
     });
     if (workspace.session?.session_id === sessionId && result.output && workspace.renderer) workspace.renderer.appendStream(result.output);
   } catch (error) {
-    if (workspace.session?.session_id === sessionId) {
+    if (workspace.session?.session_id === sessionId && !serialReserved(workspace)) {
       if (workspace.renderer) workspace.renderer.appendLog(error.message || String(error), "err");
       stopPolling(workspace);
       if (session.kind === "adb") {
         void call("remote_disconnect", { session_id: sessionId }).catch(() => {});
         onShellDisconnect(sessionId);
+      } else if (session.kind === "ssh") {
+        let status;
+        try { status = await call("remote_session_status", { session_id: sessionId }); }
+        catch (checkError) {
+          if (/unknown session|session is disconnected/i.test(checkError.message)) status = { connected:false, explicit:true };
+        }
+        if (workspace.session?.session_id !== sessionId) return;
+        if (status?.connected === false) {
+          onShellDisconnect(sessionId, status.explicit ? null : session.device_id || workspace.device.id);
+          if (status.explicit) document.dispatchEvent(new CustomEvent("rda-disconnect", { detail:workspace.device.id }));
+        } else if (!workspace.shellTimer) {
+          startPolling(workspace);
+          workspace.lastShellPollAt = Date.now() + 1000;
+        }
       }
     }
   } finally {
@@ -45,7 +65,7 @@ async function pollShell(workspace = state.activeWorkspace) {
   }
 }
 function startPolling(workspace = state.activeWorkspace) {
-  if (!workspace || !workspace.session) return;
+  if (!workspace || !workspace.session || serialReserved(workspace)) return;
   stopPolling(workspace);
   workspace.polling = false;
   // Keep the focused terminal responsive without multiplying idle traffic across every

@@ -1,12 +1,13 @@
 {
   "name": "remote-device-panel",
-  "version": "0.4.2",
+  "version": "0.8.2",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
-    "test": "node --test --test-concurrency=1 ../scripts/test-device-dialog.js ../scripts/test-remote-workspace.js",
+    "test:task": "node --test ../scripts/test-task-desktop-link.js",
+    "test": "node --test --test-concurrency=1 ../scripts/test-device-dialog.js ../scripts/test-remote-workspace.js ../scripts/test-xpra-check.js ../scripts/test-xpra-viewer.js ../scripts/test-xpra-link.js ../scripts/test-ssh-desktop-profile.js",
     "test:drag": "node --test --test-concurrency=1 ../scripts/test-drag-roundtrip.js ../scripts/test-drag-upload.js"
   },
   "devDependencies": {

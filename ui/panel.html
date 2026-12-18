@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>远程连接 {{version}} · Remote Connections</title>
   <!-- styles -->
@@ -14,6 +15,7 @@
       <strong>远程连接 <small>{{version}}</small></strong>
       <div class="bridge"><span class="dot" id="global-dot"></span><span id="bridge-status">正在连接…</span></div>
       <span class="spacer"></span>
+      <button id="desktop-launch" class="ghost" data-icon="desktop" title="直连 Xpra 桌面，无需 SSH" aria-label="直连 Xpra 桌面"><span>桌面</span><b hidden></b></button>
       <button class="icon-button" id="refresh" title="刷新设备" aria-label="刷新设备" data-icon="refresh"></button>
       <button class="icon-button" id="dock" title="在 Codex 侧边打开" aria-label="在侧栏打开" data-icon="expand" hidden></button>
       <button class="icon-button" id="theme" title="切换配色" aria-label="切换配色"></button>
@@ -29,6 +31,7 @@
       <label class="search" data-icon="search">
         <input id="device-search" type="search" aria-label="搜索设备" placeholder="搜索名称、主机或端口" autocomplete="off" spellcheck="false">
       </label>
+      <button id="lan-open" type="button" data-icon="search">搜索局域网设备</button>
       <div class="selection-actions" id="selection-actions" hidden>
         <button id="connect-selected" disabled>连接所选</button>
         <button id="batch-command" data-icon="layers" disabled>批量命令</button>
@@ -63,10 +66,16 @@
       <div class="toolbar" id="toolbar" hidden>
         <div class="view-tabs" id="view-tabs" aria-label="工作区视图">
           <button type="button" class="active" data-view="terminal" data-icon="terminal">终端</button>
-          <button type="button" data-view="files" data-icon="folder">文件</button>
+          <button type="button" data-view="files" data-icon="folder">共享文件夹</button>
+          <button data-view="monitor">监控</button>
+          <button data-view="hardware">外设</button>
+          <button data-view="environment">环境</button>
+          <button data-view="variables">环境变量</button>
+          <button data-view="deploy">部署</button>
         </div>
         <span class="active-target" id="target">未选择设备</span>
         <span class="spacer"></span>
+        <span id="xpra-check-slot" hidden></span>
         <button id="privilege" disabled>管理员</button>
         <button id="disconnect" data-icon="power" disabled>断开</button>
       </div>
@@ -98,6 +107,7 @@
       </section>
       <div class="workspace" id="workspace" data-view="terminal" hidden>
         <section class="explorer" id="explorer">
+          <div id="shares" hidden></div>
           <div class="panel-head">
             <strong data-icon="folder">远程文件</strong>
             <button class="icon-button" title="上级目录" aria-label="上级目录" id="up" data-icon="up"></button>
@@ -128,8 +138,10 @@
           </div>
         </section>
       </div>
+      <section id="bench" hidden></section>
       <footer>
         <span id="session-status" class="status">未连接</span>
+        <span id="bench-summary"></span>
         <span id="sftp-status" class="status"></span>
         <span id="terminal-encoding" class="status"></span>
         <span id="terminal-size"></span>
@@ -140,6 +152,64 @@
     </main>
   </div>
   <!-- dialogs -->
+  <dialog id="desktop-address" aria-labelledby="desktop-title">
+    <form id="desktop-form">
+      <div class="dialog-title">
+        <h3 id="desktop-title" data-icon="desktop">连接 Xpra 桌面</h3>
+        <span class="spacer"></span>
+        <button type="button" class="icon-button" id="desktop-cancel" data-icon="close" aria-label="取消"></button>
+      </div>
+      <label>关联 SSH 设备
+        <select id="desktop-device" aria-describedby="desktop-match"></select>
+      </label>
+      <label>桌面网页地址
+        <input id="desktop-url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" required placeholder="https://board.example:14500/" autofocus>
+      </label>
+      <p id="desktop-match" class="note" role="status"></p>
+      <button id="desktop-configure" type="button" hidden></button>
+      <button id="desktop-login-password" type="button" hidden>查看或复制桌面密码</button>
+      <div id="desktop-options" hidden>
+        <label class="inline"><input type="checkbox" id="desktop-ssh" checked>打开桌面时连接 SSH</label>
+        <label class="inline"><input type="checkbox" id="desktop-reconnect" checked>意外断线后自动重连</label>
+        <label class="inline"><input type="checkbox" id="desktop-follow" checked>Agent 跟随桌面，勾选设备优先</label>
+      </div>
+      <p class="note" id="desktop-login-note">在 Xpra 网页中单独登录。新窗口只打开网页，不跟踪窗口切换。</p>
+      <a id="desktop-task-panel" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" hidden>打开当前任务的联动面板 ↗</a>
+      <p id="desktop-error" role="alert" hidden></p>
+      <details>
+        <summary>没有桌面地址？</summary>
+        <p class="note">先用 SSH 连接 Linux 设备，再点终端工具栏的「桌面」检查依赖。支持的主机可一键部署，之后通过 SSH 隧道打开桌面。已有服务可直接填写网页地址。</p>
+      </details>
+      <div class="form-actions">
+        <a id="desktop-external" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">新窗口打开</a>
+        <button id="desktop-submit" class="primary">在面板打开</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="desktop-view" aria-label="Xpra 远程桌面">
+    <section id="desktop-screen">
+      <div class="desktop-bar">
+        <button id="desktop-hide" data-icon="restore" title="返回终端，保留桌面连接">返回</button>
+        <div id="desktop-tabs" role="tablist" aria-label="远程桌面标签"></div>
+        <button id="desktop-new" class="icon-button" data-icon="plus" aria-label="新建桌面连接" title="新建桌面连接"></button>
+        <button id="desktop-full" class="icon-button" data-icon="expand" aria-label="全屏" title="全屏"></button>
+        <button id="desktop-close" class="icon-button" data-icon="close" aria-label="关闭当前桌面标签" title="关闭当前桌面标签"></button>
+      </div>
+      <div class="desktop-link" aria-live="polite">
+        <span id="desktop-link-status"></span>
+        <button id="desktop-retry" type="button" hidden>重试 SSH</button>
+        <span id="desktop-agent"></span>
+      </div>
+      <div id="desktop-frames"></div>
+      <div class="desktop-foot">
+        <span id="desktop-hint">若页面空白或拒绝嵌入，请在新窗口打开</span>
+        <button id="desktop-tab-password" type="button" hidden>显示桌面密码</button>
+        <button id="desktop-copy-password" type="button" hidden>复制密码</button>
+        <button id="desktop-reload" class="ghost" title="重新加载当前桌面" aria-label="重新加载" data-icon="refresh"></button>
+        <a id="desktop-popout" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">新窗口打开</a>
+      </div>
+    </section>
+  </dialog>
   <!-- script -->
 </body>
 </html>

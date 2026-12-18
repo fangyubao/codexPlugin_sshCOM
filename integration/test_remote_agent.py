@@ -48,6 +48,13 @@ class AgentTests(unittest.TestCase):
     def select(self, ids, active):
         self.app.dispatch_tool("remote_set_target_selection", {"device_ids": ids, "active_device_id": active})
 
+    def test_checked_targets_override_focus_even_when_offline(self):
+        self.assertEqual([d.device_id for d in self.agent.targets()], ["beta", "gamma"])
+        self.select(["offline"], active="alpha")
+        self.assertEqual([d.device_id for d in self.agent.targets()], ["offline"])
+        self.select([], active="gamma")
+        self.assertEqual([d.device_id for d in self.agent.targets()], ["gamma"])
+
     def test_discovery_example_does_not_run_commands_or_show_token(self):
         env = {**os.environ, "RDA_PORT": str(self.port), "RDA_TOKEN": self.token}
         result = subprocess.run([sys.executable, "-m", "integration.example"], env=env,

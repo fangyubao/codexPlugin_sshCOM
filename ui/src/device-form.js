@@ -1,9 +1,11 @@
+import { initLan } from "./lan.js";
 import { $, state } from "./state.js";
 import { askConfirm, maskPasswords, resetCredentialForm, setPendingCredentials, showError } from "./dialogs.js";
 import { closeDrawer } from "./layout.js";
 import { call } from "./api/client.js";
 import { connect, selectDevice } from "./connection.js";
 import { refreshDevices } from "./devices.js";
+import { desktopUrl } from "./desktop-url.js";
 
 const profileFields = {
   ssh: ["host", "port", "username", "admin_username", "workspace"],
@@ -15,6 +17,36 @@ let editing = null;
 let saving = false;
 let savedTimer;
 
+function desktopSettings(device) {
+  const saved = device?.metadata?.xpra;
+  return { url:saved?.url || "", ssh:saved?.ssh !== false, reconnect:saved?.reconnect !== false, follow:saved?.follow !== false };
+}
+
+function renderDesktopSettings() {
+  const fields = $("device-form").elements;
+  const auto = fields.xpra_ssh.checked;
+  fields.xpra_reconnect.disabled = !auto || fields.kind.value !== "ssh";
+  $("xpra-settings-status").textContent = auto ? "自动连接 SSH" : "手动连接 SSH";
+}
+$("device-form").elements.xpra_ssh.onchange = renderDesktopSettings;
+
+function readDesktopSettings(form) {
+  const fields = form.elements;
+  const raw = fields.xpra_url.value.trim();
+  let url = "";
+  if (raw) {
+    try {
+      url = desktopUrl(raw).href;
+      if (url.length > 2048) throw new Error("桌面地址过长，请缩短到 2048 个字符以内。");
+    } catch (error) {
+      $("xpra-settings").open = true;
+      fields.xpra_url.focus();
+      throw error instanceof TypeError ? new Error("桌面地址或端口无效，请检查后重试。") : error;
+    }
+  }
+  return { url, ssh:fields.xpra_ssh.checked, reconnect:fields.xpra_reconnect.checked, follow:fields.xpra_follow.checked };
+}
+
 function showDialog(kind = "ssh", device = null) {
   if ($("device-dialog").open || saving) return;
   $("device-saved").hidden = true;
@@ -25,6 +57,7 @@ function showDialog(kind = "ssh", device = null) {
   editing = device ? { ...device } : null;
   const workspace = device && state.workspaces.get(device.id);
   const live = device && (device.status?.connected || workspace?.session || workspace?.connecting);
+  $("lan-pick").hidden = Boolean(device);
   $("device-title").textContent = device ? "编辑设备" : "新建设备";
   $("device-save").textContent = device ? "保存修改" : "保存";
   $("device-close").setAttribute("aria-label", device ? "关闭编辑设备窗口" : "关闭添加设备窗口");
@@ -32,6 +65,10 @@ function showDialog(kind = "ssh", device = null) {
   $("edit-password-note").hidden = !device;
   form.elements.kind.disabled = Boolean(device);
   form.elements.kind.value = kind;
+  $("xpra-settings").open = false;
+  const desktop = desktopSettings(device);
+  form.elements.xpra_url.value = desktop.url;
+  for (const key of ["ssh", "reconnect", "follow"]) form.elements["xpra_" + key].checked = desktop[key];
   toggleKind();
   for (const key of ["password", "admin_password"]) {
     const saved = Boolean(device?.[key + "_ref"]);
@@ -58,6 +95,7 @@ function toggleKind() {
     group.hidden = key !== kind;
     for (const input of group.querySelectorAll("input, select")) input.disabled = group.hidden;
   }
+  renderDesktopSettings();
   usbScanId++;
   $("usb-refresh").disabled = false;
   $("usb-status").textContent = "";
@@ -100,8 +138,19 @@ async function updateDevice(existing, data) {
     device[key] = numericFields.has(key) ? Number(data[key]) : data[key].trim();
   }
   const changedHost = ["host", "port", "username"].some(key => key in device);
-  if (changedHost && (existing.password_ref || existing.admin_password_ref || existing.private_key_path)) {
-    if (!await askConfirm("连接地址或登录账号已更改。未替换的已保存凭据将用于新目标，请确认该目标可信。", "确认更改 SSH 连接")) return;
+  if (kind === "ssh") {
+    const before = desktopSettings(existing);
+    const xpra = data.xpra;
+    if (Object.keys(xpra).some(key => xpra[key] !== before[key]) || (changedHost && xpra.url)) {
+      device.metadata = { xpra };
+    }
+    const warnings = [];
+    if (existing.password_ref || existing.admin_password_ref || existing.private_key_path) {
+      warnings.push("未替换的已保存凭据将用于新目标，请确认该目标可信。");
+    }
+    if (xpra.url) warnings.push("请确认此桌面仍对应新的 SSH 目标，或取消并修改桌面地址。\n" + xpra.url);
+    if (changedHost && warnings.length && !await askConfirm(
+        "连接地址或登录账号已更改。\n" + warnings.join("\n"), "确认更改 SSH 连接")) return;
   }
   const args = { device, expected_updated_at:existing.updated_at };
   if (data.password && data.remember_password) args.password = data.password;
@@ -138,8 +187,9 @@ async function createDevice(data) {
     workspace: data.workspace || "~", serial_port: data.serial_port, adb_serial: data.adb_serial, baud_rate: Number(data.baud_rate || 115200),
     data_bits: Number(data.data_bits || 8), parity: data.parity || "N"
   };
-  if (data.password && rememberPassword) await call("remote_store_credential", { credential_ref: `${id}:password`, secret: data.password, kind: "password" });
-  if (data.admin_password && rememberAdmin) await call("remote_store_credential", { credential_ref: `${id}:admin-password`, secret: data.admin_password, kind: "admin-password" });
+  if (data.kind === "ssh") device.metadata = { xpra:data.xpra };
+  if (data.password && rememberPassword) await call("remote_store_credential", { credential_ref: `${id}:password`, secret: data.password, kind: "password", require_persistent:true });
+  if (data.admin_password && rememberAdmin) await call("remote_store_credential", { credential_ref: `${id}:admin-password`, secret: data.admin_password, kind: "admin-password", require_persistent:true });
   await call("remote_upsert_device", { device });
   setPendingCredentials(id, {
     password: data.password && !rememberPassword ? data.password : null,
@@ -175,6 +225,7 @@ async function saveDevice(event) {
   setSaving(true);
   maskPasswords(form);
   try {
+    if ((editing?.kind || data.kind) === "ssh") data.xpra = readDesktopSettings(form);
     if (editing) await updateDevice(editing, data);
     else await createDevice(data);
   } catch (error) {
@@ -184,4 +235,5 @@ async function saveDevice(event) {
   }
 }
 
+initLan(showDialog);
 export { saveDevice, showDialog, toggleKind };

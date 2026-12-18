@@ -40,13 +40,14 @@ for (const button of document.querySelectorAll("[data-secret-label]")) {
   setPasswordVisible(button, false);
   button.onclick = () => setPasswordVisible(button, $(button.getAttribute("aria-controls")).type === "password");
 }
-async function askSecret(title, note, allowRemember = true) {
+async function askSecret(title, note, allowRemember = true, remembered = false) {
   const form = $("secret-form");
   const value = await waitForDialog($("secret-dialog"), () => {
     resetCredentialForm(form);
     $("secret-title").textContent = title;
     $("secret-note").textContent = note || "密码只会发送给本地连接服务。";
     $("secret-remember-row").hidden = !allowRemember;
+    $("secret-remember").checked = allowRemember && remembered;
   });
   const credentials = value === "default" ? { secret: $("secret-input").value, remember: allowRemember && $("secret-remember").checked } : null;
   resetCredentialForm(form);

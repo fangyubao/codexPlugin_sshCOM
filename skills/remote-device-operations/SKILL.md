@@ -16,16 +16,26 @@ description of the workflow and do not treat loading this skill as the user-visi
 tool is not available in the current task, tell the user to start a new Codex task after enabling or
 reinstalling the plugin; do not silently fall back to a pretend terminal.
 
+## Desktop deployment
+
+For headless Linux deployments, the connected terminal offers **桌面 → Agent 一键部署**.
+Only the panel can authorize this job. It is bound to that SSH, Linux root ADB or idle
+Linux root UART session. Leave the console alone while `xpra_agent_busy` is true.
+The local Codex CLI receives reduced diagnostic facts and chooses predefined steps.
+The desktop viewer still needs an SSH tunnel. The advanced SSH options work without a model.
+
 ## Operating rules
 
 1. When the user asks to use the remote side panel, call `remote_open_panel` first. Start with
    `remote_list_devices` and identify the exact target. Never guess between devices with
    similar names or addresses.
-2. Treat the focused session tab and the device-list checkbox selection as different scopes. For a
-   single-device action, use the focused tab's exact `session_id` and confirm its device identity.
-   When the user says “所选设备/全部选中设备”, call `remote_get_target_selection`, verify every
-   target, and use `remote_exec_batch` with the selection (or explicit session IDs frozen for that
-   operation). Never infer a target from a display name or silently fall back to another tab.
+2. Before each operation on the current device(s), call `remote_get_target_selection` and inspect
+   `selection.agent_targets`. Checked devices take precedence, including when only one is checked
+   or all are offline. With no checks, follow the active linked Xpra desktop or terminal.
+   Verify each device and live session ID. Send batch commands to the verified session IDs with
+   `use_selection=false`. For an explicitly named single device, keep the command on that device.
+   If a target is offline or ambiguous, never substitute a different tab. A standalone Web
+   process is separate from this task. Use the task's own linked panel for shared SSH sessions.
 3. Each SSH/serial profile may have its own open tab and live session. Switching tabs must not be
    treated as disconnecting siblings. Keep batch output separated by `device_id`; a selected but
    disconnected profile is `not_connected` and must not be retried against another session.

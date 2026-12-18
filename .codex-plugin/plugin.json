@@ -1,7 +1,7 @@
 {
   "name": "remote-device-agent",
-  "version": "0.4.2+codex.20261216142400",
-  "description": "Connect to Linux hosts and ARM boards over SSH, serial or USB ADB. Includes a terminal, SSH network sharing and streaming folder transfers.",
+  "version": "0.8.2+codex.20261218180000",
+  "description": "Connect to Linux and ARM boards over SSH, serial or USB ADB. Check Xpra desktop support, open desktops, share a network and transfer folders.",
   "author": {
     "name": "Local developer"
   },
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Remote Device Agent",
     "shortDescription": "Develop on Linux and ARM devices from Codex.",
-    "longDescription": "Open SSH, serial and USB ADB terminals, browse remote files, stream project folders, share this computer's network over SSH, and bootstrap SSH on a new board.",
+    "longDescription": "Open SSH, serial and USB ADB terminals, check Xpra prerequisites, connect directly to Xpra desktops, browse files, transfer folders and share this computer's network over SSH.",
     "developerName": "Local developer",
     "category": "Developer Tools",
     "composerIcon": "./assets/remote-device.svg",

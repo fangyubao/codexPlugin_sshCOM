@@ -47,10 +47,30 @@ function encodeChunk(blob) {
   });
 }
 
+export async function uploadProject(files, parent, name) {
+  const root = {name, isDirectory:true, children:new Map()};
+  for (const file of files) {
+    const parts = file.webkitRelativePath.split("/").slice(1);
+    if (!parts.length || parts.some(p => !p || p === "." || p === "..")) throw new Error("项目路径无效");
+    const leaf = parts.pop();
+    let dir = root;
+    for (const part of parts) {
+      if (!dir.children.has(part)) dir.children.set(part, {name:part,isDirectory:true,children:new Map()});
+      dir = dir.children.get(part);
+    }
+    dir.children.set(leaf,{name:leaf,isFile:true,file:resolve => resolve(file)});
+  }
+  if (!await uploadDropped(null, {path:parent,element:$("bench")}, root)) throw new Error("项目上传未完成，已停止编译。");
+}
+
 async function streamEntry(entry, path, send, check) {
   check();
   if (entry.isDirectory) {
     if (path) await send("directory", { path });
+    if (entry.children) {
+      for (const child of entry.children.values()) await streamEntry(child, path ? path + "/" + child.name : child.name, send, check);
+      return;
+    }
     const reader = entry.createReader();
     // Chromium returns up to 100 entries per read and signals EOF with [].
     while (true) {
@@ -75,7 +95,7 @@ async function streamEntry(entry, path, send, check) {
   } while (offset < file.size);
 }
 
-async function uploadDropped(data, target) {
+async function uploadDropped(data, target, project = null) {
   const workspace = state.activeWorkspace;
   const sessionId = state.session?.session_id;
   const token = state.shellToken;
@@ -128,7 +148,7 @@ async function uploadDropped(data, target) {
 
   renderTransfer();
   try {
-    const entries = captureEntries(data);
+    const entries = project ? [project] : captureEntries(data);
     if (!entries.length) throw new Error("未读取到拖入的文件或文件夹。");
     for (const entry of entries) {
       label = (entries.length > 1 ? `${completed + 1}/${entries.length} · ` : "") + entry.name;
@@ -146,6 +166,7 @@ async function uploadDropped(data, target) {
       delete job.id;
     }
     update(`已上传 ${completed} 项 · ${transferSize(bytes)} → ${remotePath}`);
+    return true;
   } catch (error) {
     if (job.id && !job.cancelling) {
       await call("remote_transfer_cancel", { ...auth, job_id:job.id }).catch(() => {});

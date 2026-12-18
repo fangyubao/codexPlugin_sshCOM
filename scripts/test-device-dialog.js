@@ -6,6 +6,24 @@ const { pathToFileURL } = require("node:url");
 const path = require("node:path");
 const { chromium } = require(require.resolve("playwright", {paths:[path.resolve(__dirname, "../ui")]}));
 
+test("LAN picker filters, returns to SSH draft and never logs in", async t => {
+  const page = await openPanel(t, {width:390,height:760});
+  await page.fill("#device-password","test");
+  await page.click("#lan-pick");
+  await page.fill("#lan-filter","0.3");
+  assert.equal(await page.locator("#lan-results button").count(),1);
+  await page.click("#lan-results button");
+  assert.equal(await page.inputValue('[name="host"]'),"10.0.0.3");
+  assert.equal(await page.inputValue("#device-password"),"");
+  await page.click("#device-close");
+  await page.click("#toggle-devices");
+  await page.click("#lan-open");
+  await page.click("#lan-refresh");
+  await page.locator("#lan-results button.lan-new").click();
+  assert.equal(await page.inputValue('[name="host"]'),"10.0.0.9");
+  assert.equal(await page.evaluate(() => window.calls.includes("remote_connect")),false);
+});
+
 async function newPage(t, viewport) {
   const browser = await chromium.launch({ channel: process.env.RDA_BROWSER_CHANNEL || undefined });
   t.after(() => browser.close());
@@ -25,6 +43,11 @@ async function openPanel(t, viewport) {
     window.openai = {
       async callTool(name, args) {
         window.calls.push(name);
+        if (name === "remote_lan_neighbors") {
+          const neighbors = ["10.0.0.2","10.0.0.3"].map(ip => ({ip,mac:"02:01:02:03:04:05"}));
+          if (window.calls.filter(n => n === name).length === 3) neighbors.push({ip:"10.0.0.9",sources:["mDNS"],hostname:"board.local"});
+          return {neighbors};
+        }
         if (name === "remote_list_devices") return { devices: [...devices] };
         if (name === "remote_upsert_device") devices.push(args.device);
         if (name === "remote_connect") throw new Error("authentication failed");
@@ -107,6 +130,9 @@ test("Login prompt hides and clears the password, and Escape never repeats a pre
   await expectCleared(page, "secret-input");
   const attempts = () => page.evaluate(() => window.calls.filter(name => name === "remote_connect").length);
   assert.equal(await attempts(), 2);
+  await page.locator("#error-title", {hasText:"账号或密码可能有误"}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#error-dialog").waitFor({state:"hidden"});
   for (const action of ["Escape", "cancel"]) {
     await page.locator("#connect").click();
     await toggle(page, "secret-input");

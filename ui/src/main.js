@@ -11,11 +11,13 @@ import { clearSessionState, closeWorkspace, connect, disconnect, selectDevice, s
 import { connectSelectedDevices, openBatchDialog, runBatchCommand } from "./batch.js";
 import { bindDeviceActions, createTerminalTab, refreshDevices, renderDevices, setAllDeviceSelection, setBridgeStatus, updateSelectionControls } from "./devices.js";
 import { initLayout } from "./layout.js";
+import { initXpraCheck } from "./xpra-check.js";
+import { initXpraViewer, openViewer, desktopConnectionLost } from "./xpra-viewer.js";
 import { downloadDragged, startTransfer } from "./transfers.js";
 import { installDropUpload } from "./drop-upload.js";
 import { handleImeBeforeInput, handleImeCompositionEnd, handleImeCompositionStart, handleImeCompositionUpdate, handleImeInput, resetImeState } from "./terminal/ime.js";
 import { handleTerminalSurfaceKeydown, handleTerminalSurfacePaste } from "./terminal/input.js";
-import { setShellDisconnectHandler } from "./terminal/poll.js";
+import { setShellDisconnectHandler, stopPolling } from "./terminal/poll.js";
 import { log, terminal } from "./workspace.js";
 import { maskPasswords, resetCredentialForm, showError } from "./dialogs.js";
 import { adoptExternalSessionResult, processToolResult } from "./host-events.js";
@@ -24,8 +26,19 @@ import { saveDevice, showDialog, toggleKind } from "./device-form.js";
 
 bindDeviceActions({ clearSessionState, closeWorkspace, connect, disconnect, selectDevice, showDialog, updateConnectionControls });
 initLayout({ showDialog, setView, updateSelectionControls, focusTerminalSurface });
+initXpraViewer();
+initXpraCheck(openViewer, togglePrivilege);
+let handedOff = false;
+document.addEventListener("rda-task-handoff", () => {
+  handedOff = true;
+  for (const workspace of state.workspaces.values()) stopPolling(workspace);
+  setBridgeStatus("转到联动面板，刷新可恢复", true);
+});
 setFileDownloadHandler((file, nativeDrag = false) => startTransfer("download", file.type, file.path, nativeDrag));
-setShellDisconnectHandler(sessionId => adoptExternalSessionResult({ session_id: sessionId, disconnected: true }));
+setShellDisconnectHandler((sessionId, deviceId) => {
+  adoptExternalSessionResult({ session_id: sessionId, disconnected: true });
+  if (deviceId) desktopConnectionLost(deviceId);
+});
 
 async function requestWorkspaceMode(silent = false) {
   if (!openai || typeof openai.requestDisplayMode !== "function") {
@@ -41,7 +54,11 @@ async function requestWorkspaceMode(silent = false) {
     return false;
   }
 }
-$("refresh").onclick = refreshDevices;
+$("refresh").onclick = async () => {
+  await refreshDevices();
+  if (handedOff && state.active) await selectDevice(state.active);
+  handedOff = false;
+};
 $("add").onclick = () => showDialog();
 $("select-all").onchange = event => setAllDeviceSelection(Boolean(event.target.checked));
 $("connect-selected").onclick = connectSelectedDevices;

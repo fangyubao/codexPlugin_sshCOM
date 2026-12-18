@@ -58,6 +58,8 @@ class LocalWebHandler(BaseHTTPRequestHandler):
         payload = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -78,13 +80,22 @@ class LocalWebHandler(BaseHTTPRequestHandler):
         if path not in ("/api/call", "/api/tools/call"):
             self._json(404, {"error": "not found"})
             return
-        if not self._authorized():
-            self._json(401, {"error": "invalid or missing local token"})
-            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = 0
+        if not self._authorized():
+            # Closing a socket with unread POST data can reset the connection
+            # on Windows before the client receives the 401. Drain small bodies
+            # without parsing or dispatching them, with a short time limit.
+            if 0 < length <= 65536:
+                self.connection.settimeout(0.5)
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+            self._json(401, {"error": "invalid or missing local token"})
+            return
         if length <= 0 or length > MAX_BODY_BYTES:
             self._json(413, {"error": "request body is empty or too large"})
             return

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 Message = dict[str, Any]
 
 SERVER_NAME = "remote-device-agent"
-SERVER_VERSION = "0.4.2"
+SERVER_VERSION = "0.8.2"
 # Inline icon for the MCP catalog. Other surfaces use the plugin manifest.
 SERVER_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2.5' y='3.5' width='19' height='14' rx='2.5' stroke='%237aa2f7' stroke-width='1.7'/%3E%3Cpath d='m6.5 8 3 2.5-3 2.5M11.5 13h4' stroke='%237aa2f7' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M7 20.5h10' stroke='%237aa2f7' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E"
 PANEL_MIME = "text/html;profile=mcp-app"
@@ -64,7 +64,7 @@ def read_panel(uri: str) -> Message:
     meta["ui"].update(prefersBorder=True, csp={"connectDomains": [], "resourceDomains": []})
     meta["openai/widgetDescription"] = (
         "Interactive Remote Connections workspace with device selection, terminal, "
-        "SSH file tree, and drag-and-drop transfer."
+        "SSH file tree, linked Xpra desktops and drag-and-drop transfer."
     )
     return {"contents": [{
         "uri": uri,
@@ -84,6 +84,12 @@ def _tool_result(name: str, data: Message) -> Message:
     elif name == "remote_open_shell" and data.get("panel_token"):
         meta["remote_shell"] = {"panel_token": data["panel_token"]}
         data = {k: v for k, v in data.items() if k != "panel_token"}
+    elif name == "remote_xpra_tunnel":
+        meta["remote_desktop"] = {"desktop_password": data["desktop_password"], "url": data["url"]}
+        data = {"tunnel": True}
+    elif name == "remote_workspace_settings":
+        meta["remote_settings"] = data
+        data = {"panel": True}
     elif name == "remote_clipboard_read":
         meta["remote_clipboard"] = {"text": str(data.get("text") or "")}
         data = {k: v for k, v in data.items() if k != "text"}
@@ -102,7 +108,14 @@ def _tool_result(name: str, data: Message) -> Message:
 def _call_tool(app: App, params: Message) -> Message:
     name = params.get("name", "")
     try:
-        return _tool_result(name, app.dispatch_tool(name, params.get("arguments") or {}))
+        result = _tool_result(name, app.dispatch_tool(name, params.get("arguments") or {}))
+        if name == "remote_open_panel" and getattr(app, "_task_panel", None) is not None:
+            try:
+                result["_meta"]["remote_web"] = {"url": app._task_panel.url()}
+            except OSError:
+                # A host that disallows a loopback listener can still use the MCP panel.
+                pass
+        return result
     except Exception as exc:
         message = str(exc)
         app.audit.record(name or "unknown", None, {"error": message}, ok=False)

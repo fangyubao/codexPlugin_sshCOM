@@ -1,0 +1,76 @@
+#xpra-check-slot { flex:none; }
+#xpra-check .dot { background:var(--faint); }
+#xpra-label { color:var(--muted); font-size:11px; }
+#xpra-check[data-state=ready] .dot { background:var(--good); }
+#xpra-check[data-state=ready] #xpra-label,
+#xpra-summary[data-state=ready] { color:var(--good); }
+#xpra-check.xpra-idle .dot { background:var(--warn); }
+#xpra-check.xpra-idle #xpra-label { color:var(--warn); }
+#xpra-check:is([data-state=checking],[data-state=authorizing],[data-state=installing],[data-state=installed],[data-state=deploying],[data-state=tunneling]) .dot { background:var(--accent); }
+#xpra-check:is([data-state=missing],[data-state=unknown],[data-state=unsupported]) .dot { background:var(--warn); }
+#xpra-check:is([data-state=missing],[data-state=unknown],[data-state=unsupported]) #xpra-label,
+#xpra-summary:is([data-state=missing],[data-state=unknown],[data-state=unsupported]),
+#xpra-feedback { color:var(--warn); }
+#xpra-check-dialog { width:min(526px,calc(100vw - 24px)); padding:0 18px; scroll-padding:80px 0; }
+#xpra-check-dialog :is(.dialog-title,.form-actions) { position:sticky; z-index:1; background:var(--panel); padding:12px 0; }
+#xpra-check-dialog .dialog-title { top:0; justify-content:space-between; border-bottom:1px solid var(--line); }
+#xpra-check-close { font-size:19px; margin-right:-4px; }
+#xpra-summary { margin-top:12px; font-weight:600; }
+#xpra-feedback:not(:empty) { font-size:12px; margin-top:8px; }
+#xpra-details { font-size:12px; overflow-wrap:anywhere; }
+#xpra-details:not(:empty) { margin:12px 0; }
+#xpra-details p { margin-top:7px; }
+#xpra-details > strong { display:block; margin-top:14px; }
+#xpra-details code, #xpra-plan-command { display:block; margin-top:6px; padding:9px; border-radius:7px; background:var(--field); white-space:pre-wrap; user-select:all; font:12px/1.5 var(--mono); }
+#xpra-details summary { cursor:pointer; color:var(--accent); margin-top:12px; }
+#xpra-check-dialog .dialog-title > div { min-width:0; }
+#xpra-device { line-height:1.35; margin-top:3px; }
+#xpra-service:not(:empty), #xpra-job-error:not(:empty) { margin-top:8px; }
+#xpra-job-error { color:var(--danger); }
+#xpra-plan, #xpra-job, #xpra-agent-settings { border:1px solid var(--line); border-radius:10px; padding:11px 13px; background:var(--panel2); margin:12px 0; overflow-wrap:anywhere; }
+#xpra-plan strong, #xpra-job strong, #xpra-agent-title { font-size:12px; }
+#xpra-agent-description { margin:5px 0 0; }
+#xpra-agent-permissions summary, #xpra-local summary { cursor:pointer; color:var(--accent); margin-top:8px; font-size:12px; }
+#xpra-agent-permissions label { cursor:pointer; color:var(--text); margin-top:7px; }
+#xpra-agent-permissions input { align-self:flex-start; margin-top:2px; }
+.xpra-local-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.xpra-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr)); gap:6px; margin:8px 0; }
+.xpra-options label, #xpra-asset { color:var(--text); cursor:pointer; }
+.xpra-options label:has(input:disabled), .xpra-options input:disabled { color:var(--muted); cursor:default; }
+.xpra-options small { color:var(--good); font-size:11px; }
+#xpra-asset { align-items:flex-start; margin:9px 0; color:var(--warn); white-space:pre-line; }
+#xpra-asset input { margin-top:2px; }
+#xpra-progress { width:100%; height:8px; accent-color:var(--accent); }
+#xpra-log { max-height:clamp(86px,31dvh,310px); overflow:auto; background:var(--field); color:var(--text); margin:6px 0 0; padding:10px; font:12px/1.6 var(--mono); white-space:pre-wrap; border-radius:7px; }
+#xpra-help-toggle { padding:0; color:var(--accent); background:transparent; border-color:transparent; }
+#xpra-help-box { padding:8px 0; display:grid; gap:8px; justify-items:start; }
+#xpra-help-text { font:12px/1.6 var(--ui); }
+#xpra-copy-note, #xpra-login-notice { color:var(--accent); }
+#xpra-login-description, #xpra-login-value, #xpra-login-notice:not(:empty), #xpra-login .form-actions { margin-top:10px; }
+#xpra-login-value { font-family:var(--mono); }
+#desktop-tab-password,#desktop-copy-password { min-height:25px; padding:2px 5px; color:var(--accent); white-space:nowrap; flex:none; }
+#desktop-configure { color:var(--accent); white-space:normal; overflow-wrap:anywhere; }
+#desktop-login-password { color:var(--accent); }
+.xpra-row { display:grid; grid-template-columns:3em minmax(80px,31%) 1fr; gap:6px; padding:7px 0; border-bottom:1px solid var(--line); }
+.xpra-row [data-status] { color:var(--muted); }
+.xpra-row [data-status=ok] { color:var(--good); }
+.xpra-row [data-status=missing] { color:var(--warn); }
+#xpra-check-dialog .form-actions { bottom:0; flex-wrap:wrap; margin-top:12px; border-top:1px solid var(--line); gap:6px; }
+@media (max-width:475px) {
+  #xpra-check-dialog { padding:0 12px; }
+  #xpra-check-dialog .form-actions button { min-width:0; padding:4px 8px; }
+  #xpra-check-dialog :is(.dialog-title,.form-actions) { padding:8px 0; }
+  .xpra-row { grid-template-columns:3em 1fr; row-gap:1px; }
+  .xpra-row .note { grid-column:2; }
+}
+@media (max-width:445px) {
+  #toolbar:has(#xpra-check-slot:not([hidden])) { gap:4px; padding:0 5px; }
+  #toolbar:has(#xpra-check-slot:not([hidden])) button { padding:3px 5px; }
+}
+@media (max-width:380px) {
+  #toolbar:has(#xpra-check-slot:not([hidden])) .icon { display:none; }
+}
+@media (max-width:315px) { #xpra-label { display:none; } }
+@media (max-height:235px) {
+  #xpra-check-dialog :is(.dialog-title,.form-actions) { position:static; }
+}

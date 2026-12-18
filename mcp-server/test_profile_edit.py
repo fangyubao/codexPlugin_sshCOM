@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import server
+from profile_edit import validate_xpra_settings
 
 
 class ProfileEditTests(unittest.TestCase):
@@ -47,6 +48,22 @@ class ProfileEditTests(unittest.TestCase):
         self.app.sessions.sessions[session.id] = session
         return session
 
+    def test_missing_and_rejected_saved_login_are_distinct(self):
+        ssh = Mock()
+        ssh.AuthenticationException = type("AuthenticationException", (Exception,), {})
+        device = server.Device(id="test", name="Test", host="example.invalid",
+                               auth_method="password", password_ref="board:password")
+        with patch.object(server, "paramiko", ssh):
+            client = ssh.SSHClient.return_value
+            client.connect.side_effect = ssh.AuthenticationException("Authentication failed")
+            with self.assertRaisesRegex(server.RDAError, "账号或密码"):
+                server.SSHSession("s", device, self.app.credentials).connect()
+            self.assertEqual(client.connect.call_args.kwargs["password"], "old-login")
+            self.secrets.clear()
+            client.connect.side_effect = Exception("No authentication methods available")
+            with self.assertRaisesRegex(server.RDAError, "凭据库未能读取"):
+                server.SSHSession("s", device, self.app.credentials).connect()
+
     def test_live_rename_preserves_selection_and_profile(self):
         live = self.live()
         self.call("remote_set_target_selection", {"active_device_id": "board", "device_ids": ["b", "board"]})
@@ -65,6 +82,66 @@ class ProfileEditTests(unittest.TestCase):
         self.assertEqual(live.device.name, saved["name"])
         self.assertEqual(live.cwd, "/work")
         self.assertFalse(self.vault.mock_calls)
+
+    def test_desktop_preferences_keep_metadata_credentials_and_live_selection(self):
+        live = self.live()
+        self.call("remote_set_target_selection", {"active_device_id": "board", "device_ids": ["b"]})
+        settings = {"url": "https://desktop.invalid:14500/app/", "ssh": False, "reconnect": False, "follow": True}
+        saved = self.edit(device={"id": "board", "metadata": {"xpra": settings}})
+        self.assertEqual(saved["metadata"], {"project": "project", "xpra": settings})
+        self.assertEqual(server.DeviceStore().get("board").metadata, saved["metadata"])
+        self.assertEqual(live.device.metadata, saved["metadata"])
+        self.assertEqual(live.device.password_ref, "board:password")
+        self.assertEqual(live.device.admin_password_ref, "shared")
+        self.assertEqual(self.call("remote_list_devices", {})["selected_device_ids"], ["b"])
+        self.assertTrue(live.connected)
+        self.assertFalse(self.vault.mock_calls)
+
+    def test_desktop_defaults_and_address_validation(self):
+        default = {"url": "", "ssh": True, "reconnect": True, "follow": True}
+        self.assertEqual(validate_xpra_settings({}), default)
+        for url in ("https://board.invalid:14500", "https://[2001:db8::3]", "http://localhost:1234",
+                    "http://[::1]:54321", "http://127.0.0.1:14500"):
+            self.assertEqual(validate_xpra_settings({"url": url}), {**default, "url": url + "/"})
+        values = [None, [], {"ssh": "false"}, {"follow": 1}, {"reconnect": 0}, {"other": True}]
+        for url in ([], "ftp://host/", "http://board.invalid/", "http://localhost.evil/", "https://",
+                    "https://name:example-secret@host/", "https://host/?password=example-secret",
+                    "https://host/#example-secret", "https://host/token%3Dexample-secret", "https://[bad",
+                    "http://[::1]other/", "https://host:0", "https://host:65536", "https://host\\other/", "https://host/\n"):
+            values.append({"url": url})
+        for value in values:
+            with self.subTest(value=value), self.assertRaises(server.RDAError) as caught:
+                self.edit(device={"id": "board", "metadata": {"xpra": value}}, password="unused")
+            self.assertNotIn("example-secret", str(caught.exception))
+        self.assertFalse(self.vault.mock_calls)
+        self.assertEqual(server.DeviceStore().get("board"), self.original)
+
+    def test_desktop_only_patches_and_explicit_binding_after_endpoint_change(self):
+        url = "https://gateway.invalid/desktop/"
+        patch = {"xpra": {"url": url, "follow": False}}
+        self.edit(device={"id": "board", "metadata": patch})
+        self.app.devices.upsert({"id": "serial", "kind": "serial"})
+        for target, metadata in (("serial", patch), ("board", {"project": "overwrite"}), ("board", {})):
+            with self.assertRaises(server.RDAError):
+                self.edit(device={"id": target, "metadata": metadata})
+        saved = self.edit(device={"id": "board", "host": "new.invalid", "metadata": patch})
+        self.assertEqual(saved["metadata"]["xpra"]["url"], url)
+        # Legacy clients changing SSH targets cannot keep an unseen desktop mapping.
+        changed = self.edit(device={"id": "board", "port": 2201})
+        self.assertEqual(changed["metadata"]["xpra"]["url"], "")
+        self.assertFalse(changed["metadata"]["xpra"]["follow"])
+        self.assertEqual(changed["metadata"]["project"], "project")
+
+    def test_remembering_just_verified_admin_preserves_only_matching_lease(self):
+        live = self.live()
+        live.admin_active = True
+        live.session_admin_password = "verified"
+        self.edit(admin_password="verified")
+        self.assertTrue(live.admin_active)
+        self.assertEqual(live.session_admin_password, "verified")
+        self.edit(admin_password="different")
+        self.assertFalse(live.admin_active)
+        self.assertIsNone(live.session_admin_password)
 
     def test_credential_rotation_and_next_login(self):
         live = self.live()

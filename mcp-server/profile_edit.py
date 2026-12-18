@@ -1,15 +1,46 @@
 """Edit the fields exposed by the panel without replacing unrelated profile data."""
 from __future__ import annotations
 
+import re
 import uuid
+from urllib.parse import unquote, urlsplit
 
 
 FIELDS = {
-    "ssh": {"host", "port", "username", "admin_username", "workspace"},
+    "ssh": {"host", "port", "username", "admin_username", "workspace", "metadata"},
     "serial": {"serial_port", "baud_rate", "data_bits", "parity"},
     "adb": {"adb_serial"},
 }
 LIMITS = {"port": (1, 65535), "baud_rate": (1, 2**31 - 1), "data_bits": (5, 8)}
+XPRA_FLAGS = ("ssh", "reconnect", "follow")
+
+
+def validate_xpra_settings(value):
+    """Normalize an SSH profile's Xpra preferences without persisting login data."""
+    if not isinstance(value, dict) or value.keys() - {"url", *XPRA_FLAGS}:
+        raise ValueError("桌面联动设置无效")
+    flags = {name: value.get(name, True) for name in XPRA_FLAGS}
+    if any(type(flag) is not bool for flag in flags.values()):
+        raise ValueError("桌面联动开关无效")
+    url = value.get("url", "")
+    error = "请填写有效的 HTTPS 桌面地址，不得包含凭据、查询参数或片段。仅本机回环地址支持 HTTP。"
+    if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\x00-\x1f\x7f\\?#@]", url):
+        raise ValueError(error)
+    url = url.strip()
+    if url:
+        try:
+            parsed = urlsplit(url)
+            host, port = parsed.hostname, parsed.port
+        except ValueError:
+            raise ValueError(error) from None
+        local = host in ("127.0.0.1", "localhost", "::1")
+        if (not host or port == 0 or re.search(r"[%<>^|]", parsed.netloc) or re.search(r"\s", url)
+                or ("[" in parsed.netloc and not re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::[0-9]+)?", parsed.netloc))
+                or parsed.netloc.endswith(":") or (parsed.scheme != "https" and not (parsed.scheme == "http" and local))
+                or re.search(r"(?i)(?:password|passwd|token|secret|authorization)\s*=", unquote(parsed.path))):
+            raise ValueError(error)
+        url = parsed._replace(path=parsed.path or "/").geturl()
+    return {"url": url, **flags}
 
 
 def _changes(current, patch, active):
@@ -19,7 +50,11 @@ def _changes(current, patch, active):
     for key, value in patch.items():
         if key == "id":
             continue
-        if key in LIMITS:
+        if key == "metadata":
+            if not isinstance(value, dict) or value.keys() != {"xpra"}:
+                raise ValueError("仅支持编辑桌面联动设置")
+            value = {**(current.metadata or {}), "xpra": validate_xpra_settings(value["xpra"])}
+        elif key in LIMITS:
             low, high = LIMITS[key]
             if type(value) is not int or not low <= value <= high:
                 raise ValueError("端口号、波特率或数据位超出有效范围")
@@ -37,9 +72,15 @@ def _changes(current, patch, active):
                 value = value or None
         if value == getattr(current, key):
             continue
-        if active and key not in {"name", "workspace"}:
+        if active and key not in {"name", "workspace", "metadata"}:
             raise ValueError("请先断开这台设备，再修改连接地址、账号或端口参数")
         changes[key] = value
+    # An older editor may change the SSH endpoint without showing the custom
+    # desktop URL. Keep that binding only when it was explicitly resubmitted.
+    if "metadata" not in patch and changes.keys() & {"host", "port", "username"}:
+        previous = (current.metadata or {}).get("xpra")
+        if isinstance(previous, dict) and previous.get("url"):
+            changes["metadata"] = {**current.metadata, "xpra": {**previous, "url": ""}}
     return changes
 
 

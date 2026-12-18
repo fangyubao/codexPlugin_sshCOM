@@ -1,6 +1,6 @@
 import { $, state } from "./state.js";
 import { askConfirm, clearPendingCredential, showError } from "./dialogs.js";
-import { call, demo, standalone } from "./api/client.js";
+import { call, demo, standalone, taskPanel } from "./api/client.js";
 import { closeDrawer, deviceAddress, filterDevices, icon, renderScope } from "./layout.js";
 import { createWorkspace, emptyProxyState, ensureWorkspace, loadWorkspace, log, workspaceForId } from "./workspace.js";
 import { loadFiles } from "./files.js";
@@ -131,7 +131,13 @@ function renderDevices() {
     remove.replaceChildren(icon("trash"));
     row.dataset.deviceId = device.id;
     row.append(checkbox, dot, info, kind, actions);
-    row.onclick = () => { closeDrawer(); selectDevice(device); };
+    row.onclick = async () => {
+      closeDrawer();
+      if (workspaceForId(device.id)?.connecting) return;
+      if (!await selectDevice(device)) return;
+      if (device.kind === "ssh" && device.password_ref && state.active?.id === device.id &&
+          !state.session && !state.connecting) await connect();
+    };
     list.appendChild(row);
   });
   filterDevices();
@@ -180,18 +186,30 @@ function markSelectionDirty(revision = true) {
   state.selectionDirty = true;
   if (revision) state.selectionSequence += 1;
 }
-function scheduleSelectionSync() {
+let selectionWrites = Promise.resolve();
+function scheduleSelectionSync(immediate = false) {
   // Selection sync is also scheduled after tab/session changes.  Treat that write as
   // a new local revision even when the checkbox set itself did not change.  Incrementing
   // here invalidates an older in-flight write when the active target changes, so its
   // response cannot clear the dirty bit for the newer target.
   markSelectionDirty();
   if (state.selectionSyncTimer) clearTimeout(state.selectionSyncTimer);
-  state.selectionSyncTimer = setTimeout(() => { state.selectionSyncTimer = null; syncTargetSelection(); }, 80);
+  const revision = state.selectionSequence;
+  const queue = () => {
+    state.selectionSyncTimer = null;
+    // ThreadingHTTPServer can finish concurrent requests in reverse order.
+    // Only send the latest queued value after the previous write finishes.
+    selectionWrites = selectionWrites.then(() => {
+      if (revision === state.selectionSequence) return syncTargetSelection();
+    });
+    return selectionWrites;
+  };
+  if (immediate === true) return queue();
+  state.selectionSyncTimer = setTimeout(queue, 80);
 }
 async function syncTargetSelection() {
   const sequence = state.selectionSequence;
-  const payload = { device_ids: [...state.selectedIds], active_device_id: state.active?.id || "" };
+  const payload = { device_ids: [...state.selectedIds], active_device_id: state.desktopFocus ?? (state.active?.id || "") };
   // Older installed servers do not know the optional selection tool.  Keep local
   // multi-select usable there while silently upgrading when the new contract exists.
   try {
@@ -247,6 +265,7 @@ async function removeDevice(device, event) {
     if (result?.needs_confirmation || result?.removed !== true) throw new Error(result?.reason || "远程服务未确认已删除设备配置");
     const workspace = workspaceForId(device.id);
     const removingActive = state.active?.id === device.id;
+    document.dispatchEvent(new CustomEvent("rda-disconnect", { detail:device.id }));
     if (removingActive) {
       state.generation += 1;
       clearSessionState({ clearActive: true });
@@ -367,7 +386,7 @@ async function refreshDevices() {
     }
     renderDevices();
     renderProxy();
-    setBridgeStatus(standalone ? "本机服务已连接" : demo ? "演示模式" : "MCP 已连接", true);
+    setBridgeStatus(taskPanel ? "当前任务已联动" : standalone ? "本机服务已连接" : demo ? "演示模式" : "MCP 已连接", true);
     updateConnectionControls();
     if (!state.devices.length && !state.firstRunPrompted) showDialog();
     const focusedId = serverSelection?.active_device_id || result.active_device_id;

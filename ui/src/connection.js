@@ -1,3 +1,4 @@
+import { renderBench } from "./workbench.js";
 import { $, state } from "./state.js";
 import { askConfirm, askSecret, authFailure, clearPendingCredential, hostKeyFailure, pendingCredentialsFor, showError } from "./dialogs.js";
 import { call } from "./api/client.js";
@@ -52,6 +53,7 @@ function updateConnectionControls() {
   $("terminal-encoding").textContent = encoding ? `${String(encoding).toUpperCase()} · ANSI` : "";
   $("terminal-encoding").className = `status ${encoding ? "good" : ""}`;
   renderProxy();
+  renderBench();
 }
 function clearSessionState(options = {}) {
   const clearActive = Boolean(options.clearActive);
@@ -108,6 +110,7 @@ async function selectDevice(device, options = {}) {
     // active session changes, otherwise a delayed control key could land in the old PTY
     // after the user has started typing in the new tab.
     await flushInteractiveWrites(previous, { drain: true });
+    if (state.activeWorkspace !== previous || (options.isCurrent && !options.isCurrent())) return false;
     saveActiveWorkspace({ hideRenderer: true });
     if (terminal) terminal.setElement(null);
   }
@@ -155,6 +158,73 @@ async function selectDevice(device, options = {}) {
   renderSessionTabs();
   return true;
 }
+export async function requestConnection(target, isCurrent, interactive = true) {
+  const targetId = target.id;
+  let result;
+  let trustOnFirstUse = false;
+  let lastError;
+  // A password entered while creating a profile is retained only in this panel's memory
+  // until the first connection attempt. It lets “保存” flow directly into “连接” without
+  // persisting a secret or asking for the same password a second time.
+  let pendingPassword = pendingCredentialsFor(targetId)?.password || null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!isCurrent()) return false;
+    try {
+      const connectArgs = { device_id: targetId, trust_on_first_use: trustOnFirstUse };
+      if (pendingPassword) connectArgs.password = pendingPassword;
+      result = await call("remote_connect", connectArgs);
+      if (pendingPassword) {
+        clearPendingCredential(targetId, "password");
+        pendingPassword = null;
+      }
+      break;
+    } catch (error) {
+      lastError = error;
+      if (!interactive || !isCurrent()) throw error;
+      if (target.kind === "ssh" && hostKeyFailure(error) && !trustOnFirstUse) {
+        if (await askConfirm(`未信任 ${target.name} 的 SSH 主机指纹。请确认这是你的设备后继续。`, "信任 SSH 主机指纹")) {
+          if (!isCurrent()) return false;
+          trustOnFirstUse = true;
+          continue;
+        }
+      }
+      // A host-key retry may legitimately reuse the pending password. Once the server has
+      // rejected authentication (or another connection attempt fails), discard it before
+      // showing a fresh prompt so a stale value cannot be retried indefinitely.
+      const usedOnce = Boolean(pendingPassword);
+      if (pendingPassword) {
+        clearPendingCredential(targetId, "password");
+        pendingPassword = null;
+      }
+      if (target.kind === "ssh" && authFailure(error)) {
+        const remembered = Boolean(target.password_ref);
+        const missing = /未能读取|no authentication methods/i.test(error.message);
+        const rejected = !missing && (remembered || usedOnce);
+        const title = missing && remembered ? "无法读取已保存的 SSH 密码" :
+          rejected ? "SSH 登录失败，账号或密码可能有误" : "输入 SSH 密码";
+        const note = rejected ? (usedOnce ? "本次输入的密码" : "已自动尝试保存的密码") + "未通过服务器验证。请核对登录账号和密码，或联系管理员检查登录权限。" :
+          remembered ? "本机凭据库不可用或记录已丢失。请重新输入登录密码。" : "请输入 SSH 登录密码。";
+        const credentials = await askSecret(title + " · " + target.name,
+          (target.username || "") + "@" + target.host + "。" + note + "勾选记住后，验证成功才会保存。", true, remembered);
+        if (credentials?.secret) {
+          if (!isCurrent()) return false;
+          try {
+            result = await call("remote_connect", { device_id: targetId, trust_on_first_use: trustOnFirstUse, password: credentials.secret, save_credential:false });
+          } catch (retryError) {
+            if (isCurrent() && authFailure(retryError)) showError("服务器拒绝了本次登录。请核对 SSH 用户名、密码和账号权限。已保存的密码没有更改。", "SSH 登录失败，账号或密码可能有误");
+            throw retryError;
+          }
+          if (credentials.remember && result?.connected && !result.reused) await rememberVerifiedPassword(targetId, "password", credentials.secret);
+          break;
+        }
+      }
+      throw error;
+    }
+  }
+  if (!result) throw lastError || new Error("连接失败");
+  return result;
+}
+
 async function connect() {
   if (!state.active) return false;
   const target = { ...state.active };
@@ -168,55 +238,11 @@ async function connect() {
   renderSessionTabs();
   updateConnectionControls();
   try {
-    let result;
-    let trustOnFirstUse = false;
-    let lastError;
-    // A password entered while creating a profile is retained only in this panel's memory
-    // until the first connection attempt. It lets “保存” flow directly into “连接” without
-    // persisting a secret or asking for the same password a second time.
-    let pendingPassword = pendingCredentialsFor(targetId)?.password || null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!isCurrent()) return false;
-      try {
-        const connectArgs = { device_id: targetId, trust_on_first_use: trustOnFirstUse };
-        if (pendingPassword) connectArgs.password = pendingPassword;
-        result = await call("remote_connect", connectArgs);
-        if (pendingPassword) {
-          clearPendingCredential(targetId, "password");
-          pendingPassword = null;
-        }
-        break;
-      } catch (error) {
-        lastError = error;
-        if (target.kind === "ssh" && hostKeyFailure(error) && !trustOnFirstUse) {
-          if (await askConfirm(`未信任 ${target.name} 的 SSH 主机指纹。请确认这是你的设备后继续。`, "信任 SSH 主机指纹")) {
-            if (!isCurrent()) return false;
-            trustOnFirstUse = true;
-            continue;
-          }
-        }
-        // A host-key retry may legitimately reuse the pending password. Once the server has
-        // rejected authentication (or another connection attempt fails), discard it before
-        // showing a fresh prompt so a stale value cannot be retried indefinitely.
-        if (pendingPassword) {
-          clearPendingCredential(targetId, "password");
-          pendingPassword = null;
-        }
-        if (target.kind === "ssh" && authFailure(error)) {
-          const credentials = await askSecret(`输入 ${target.name} 的 SSH 密码`, "密码只会发送给本地连接服务；是否记住由下方选项决定。", true);
-          if (credentials?.secret) {
-            if (!isCurrent()) return false;
-            result = await call("remote_connect", { device_id: targetId, trust_on_first_use: trustOnFirstUse, password: credentials.secret, save_credential:false });
-            if (credentials.remember && result?.connected) await rememberVerifiedPassword(targetId, "password", credentials.secret);
-            break;
-          }
-        }
-        throw error;
-      }
-    }
-    if (!result) throw lastError || new Error("连接失败");
+    const result = await requestConnection(target, isCurrent);
+    if (!result) return false;
     if (!isCurrent()) {
-      if (result.session_id) await call("remote_disconnect", { session_id: result.session_id }).catch(() => {});
+      if (result.session_id && !result.reused && workspaceForId(targetId)?.session?.session_id !== result.session_id)
+        await call("remote_disconnect", { session_id: result.session_id }).catch(() => {});
       return false;
     }
     state.session = result;
@@ -298,6 +324,7 @@ async function closeWorkspace(deviceId) {
     showError(`关闭 ${device.name || deviceId} 会话失败：${error.message || error}`, "关闭会话失败");
     return;
   }
+  document.dispatchEvent(new CustomEvent("rda-disconnect", { detail:deviceId }));
   state.workspaces.delete(deviceId);
   if (active) {
     state.activeWorkspace = null;
@@ -333,6 +360,7 @@ async function disconnect(options = {}) {
     }
   }
   if (state.generation !== operationGeneration || state.session?.session_id !== sessionId) return true;
+  document.dispatchEvent(new CustomEvent("rda-disconnect", { detail:session.device_id }));
   markActiveDisconnected();
   clearSessionState();
   log("连接已断开", "info");
@@ -341,6 +369,9 @@ async function disconnect(options = {}) {
 }
 async function togglePrivilege() {
   if (!state.session || state.session.kind !== "ssh") return;
+  if (state.session.admin_expires_at && state.session.admin_expires_at * 1000 <= Date.now()) {
+    state.session.admin_active = false;
+  }
   const generation = state.generation;
   const sessionId = state.session.session_id;
   const isCurrent = () => state.generation === generation && state.session?.session_id === sessionId;
@@ -388,7 +419,7 @@ async function togglePrivilege() {
     }
   }
   if (!result) {
-    const credentials = await askSecret("激活管理员权限", "输入 sudo 密码。权限只在当前 SSH 连接维持，可随时锁定。", true);
+    const credentials = await askSecret("激活管理员权限", "请输入 sudo 验证所需的密码，通常是当前 SSH 登录用户的密码。勾选记住后，验证成功会更新本机管理员凭据。", true, Boolean(device?.admin_password_ref));
     if (!credentials || !isCurrent()) return;
     try {
       result = await call("remote_elevate", {
@@ -413,7 +444,7 @@ async function togglePrivilege() {
   } catch (error) { if (isCurrent()) log(`管理员提权结果处理失败：${error.message}`, "err"); }
 }
 function setView(view) {
-  state.view = view === "files" ? "files" : "terminal";
+  state.view = view;
   $("workspace").dataset.view = state.view;
   for (const button of document.querySelectorAll("#view-tabs [data-view]")) {
     const selected = button.dataset.view === state.view;
@@ -421,6 +452,7 @@ function setView(view) {
     button.setAttribute("aria-pressed", String(selected));
   }
   syncActiveWorkspace();
+  renderBench();
 }
 
 export { clearSessionState, closeWorkspace, connect, disconnect, markActiveDisconnected, selectDevice, setView, togglePrivilege, updateConnectionControls };

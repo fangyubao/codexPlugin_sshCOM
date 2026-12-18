@@ -21,6 +21,13 @@ label.inline { display:flex; }
 #edit-connected, #edit-password-note { line-height:1.55; padding:8px 10px; background:var(--panel2); border-radius:7px; }
 #device-form .form-actions { bottom:0; margin:0; border-top:1px solid var(--line); }
 #device-form :is(#ssh-fields,#serial-fields,#adb-fields) { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+#xpra-settings { min-width:0; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+#xpra-settings summary { font-size:12px; font-weight:600; cursor:pointer; }
+#xpra-settings summary::marker { color:var(--muted); }
+#xpra-settings-status { float:right; color:var(--accent); font-weight:500; }
+#xpra-settings > div { display:grid; gap:9px; margin-top:10px; }
+#xpra-settings .note { margin-top:-3px; }
+#xpra-settings label:has(input:disabled) { opacity:.55; }
 #usb-status { white-space:pre-line; overflow-wrap:anywhere; }
 .password-entry { position:relative; }
 .password-entry input { padding-right:46px; }

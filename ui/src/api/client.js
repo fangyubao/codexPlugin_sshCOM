@@ -17,6 +17,17 @@ const detachedBridge = new Map();
 let bridgeSequence = 0;
 let standardReady = false;
 const localToken = pageParams.get("token") || "";
+export const taskPanel = standalone && pageParams.get("task") === "1";
+let taskPanelUrl;
+function rememberTaskPanel(meta) {
+  const url = meta?.remote_web?.url;
+  if (!standalone && typeof url === "string" &&
+      /^http:\/\/127\.0\.0\.1:\d+\/\?standalone=1&task=1&token=[A-Za-z0-9_-]+$/.test(url)) taskPanelUrl = url;
+}
+export function getTaskPanelUrl() {
+  rememberTaskPanel(openai?.toolResponseMetadata);
+  return taskPanelUrl;
+}
 let demo = !hostCall && !standalone && (location.protocol === "file:" || pageParams.get("demo") === "1");
 
 const INTERACTIVE_ACK_TIMEOUT_MS = 15000;
@@ -93,6 +104,7 @@ function onBridgeMessage(event) {
   if (message.method === "ui/notifications/tool-result") {
     const output = message.params && (message.params.structuredContent || message.params.toolOutput || message.params.result?.structuredContent);
     const appMeta = message.params && (message.params._meta || message.params.result?._meta || {});
+    rememberTaskPanel(appMeta);
     onToolResult?.(output, appMeta);
   }
 }
@@ -102,7 +114,7 @@ async function initializeStandardBridge() {
   if (!standardHost) return false;
   try {
     await bridgeRequest("ui/initialize", {
-      appInfo: { name: "remote-device-agent-widget", version: "0.4.2" },
+      appInfo: { name: "remote-device-agent-widget", version: "0.8.2" },
       appCapabilities: {},
       protocolVersion: "2026-01-26"
     });
@@ -134,7 +146,8 @@ function parseResult(raw) {
   }
   // Secret/app-only values are delivered through MCP _meta.  Clipboard text follows the
   // same route so it never lands in model-visible structuredContent or the chat transcript.
-  const hiddenMeta = { ...(appMeta.remote_proxy || {}), ...(appMeta.remote_shell || {}), ...(appMeta.remote_clipboard || {}) };
+  rememberTaskPanel(appMeta);
+  const hiddenMeta = { ...(appMeta.remote_proxy || {}), ...(appMeta.remote_shell || {}), ...(appMeta.remote_clipboard || {}), ...(appMeta.remote_desktop || {}), ...(appMeta.remote_settings || {}) };
   return Object.keys(hiddenMeta).length && result && typeof result === "object" ? { ...result, ...hiddenMeta } : result;
 }
 async function localCall(name, args = {}) {
@@ -159,7 +172,8 @@ async function call(name, args = {}) {
   await bridgeReady;
   if (standardReady) {
     const longRunning = ["remote_exec", "remote_probe", "remote_upload", "remote_drop_upload", "remote_download", "remote_bootstrap_ssh", "remote_proxy_start", "remote_proxy_stop", "remote_proxy_check", "remote_list_usb_devices"].includes(name);
-    const response = await bridgeRequest("tools/call", { name, arguments: args }, longRunning ? 120000 : 15000);
+    const timeout = name === "remote_workspace_settings" ? 620000 : name === "remote_xpra_install" ? 680000 : name === "remote_xpra_stop" ? 100000 : name.startsWith("remote_xpra_") || name === "remote_workbench" ? 60000 : longRunning ? 120000 : 15000;
+    const response = await bridgeRequest("tools/call", { name, arguments: args }, timeout);
     const result = parseResult(response);
     if (response && (response.isError || response.error)) throw new Error(result.error || result.text || response.error?.message || "工具调用失败");
     return result;

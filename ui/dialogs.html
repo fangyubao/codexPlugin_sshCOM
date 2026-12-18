@@ -1,9 +1,20 @@
+  <dialog id="lan-dialog" aria-labelledby="lan-title">
+    <div class="dialog-title"><h3 id="lan-title">局域网设备</h3><button type="button" id="lan-close" aria-label="关闭局域网设备">×</button></div>
+    <p class="note">主动查询 mDNS 和 SSDP 广播服务。未响应的缓存记录可能已离线。静默设备可查路由器 DHCP 列表。</p>
+    <label>网络接口<select id="lan-interface"></select></label>
+    <label class="inline"><input id="lan-auto" type="checkbox">每 15 秒刷新，仅在窗口打开时</label>
+    <p class="note" id="lan-warning" role="status"></p>
+    <div class="dialog-title"><input type="search" id="lan-filter" placeholder="搜索 IP、MAC 或已保存名称" aria-label="筛选局域网设备"><button type="button" id="lan-refresh">刷新</button></div>
+    <p id="lan-count" role="status" class="note"></p>
+    <div id="lan-results"></div>
+  </dialog>
   <dialog id="device-dialog" aria-labelledby="device-title">
     <form method="dialog" id="device-form">
       <div class="dialog-title"><h3 id="device-title">新建设备</h3><button type="button" id="device-close" aria-label="关闭添加设备窗口" title="取消并关闭 (Esc)">×</button></div>
       <div class="form-grid"><label>名称<input name="name" required placeholder="ARM-Board-01"></label><label>类型<select name="kind"><option value="ssh">SSH</option><option value="serial">串口</option><option value="adb">USB OTG · ADB</option></select></label></div>
       <div class="note" id="edit-connected" hidden>编辑会保留当前会话。更改连接地址、账号或端口参数前，请先断开这台设备。</div>
       <div id="ssh-fields">
+        <button type="button" id="lan-pick">从局域网选择主机</button>
         <div class="form-grid"><label>主机<input name="host" placeholder="host.example"></label><label>端口<input name="port" type="number" min="1" max="65535" value="22"></label></div>
         <div class="note" id="edit-password-note" hidden>留空保留原密码。填写新密码并勾选“记住”即可替换本机记录，未勾选则仅使用一次。不会修改远端系统密码。</div>
         <div class="form-grid">
@@ -22,6 +33,19 @@
         <label class="inline"><input name="remember_admin" type="checkbox">记住管理员密码（否则仅保留到首次提权）</label>
         <label>工作目录<input name="workspace" value="~"></label>
         <div class="note">未记住的密码只在本次面板中使用，首次连接或提权后清除。管理员权限可随时锁定。</div>
+        <details id="xpra-settings">
+          <summary>远程桌面联动 <span id="xpra-settings-status"></span></summary>
+          <div>
+            <label>Xpra 网页地址（可选）
+              <input name="xpra_url" maxlength="2048" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="https://board.example:14500/">
+            </label>
+            <p class="note">留空时使用 SSH 主机的 HTTPS 14500 端口。桌面密码在 Xpra 登录页输入。</p>
+            <label class="inline"><input name="xpra_ssh" type="checkbox" checked>打开桌面时自动连接 SSH</label>
+            <label class="inline"><input name="xpra_reconnect" type="checkbox" checked>SSH 意外断开时自动重连</label>
+            <label class="inline"><input name="xpra_follow" type="checkbox" checked>Agent 跟随当前桌面设备</label>
+            <p class="note">已勾选设备时，Agent 优先使用勾选列表。</p>
+          </div>
+        </details>
       </div>
       <div id="serial-fields" hidden><div class="form-grid"><label>串口<input name="serial_port" placeholder="/dev/ttyUSB0"></label><label>波特率<input name="baud_rate" type="number" value="115200"></label></div><div class="form-grid"><label>数据位<input name="data_bits" type="number" value="8"></label><label>校验<select name="parity"><option>N</option><option>E</option><option>O</option></select></label></div><div class="note">串口用于初始化、救援和调试，不提供通用文件大纲。</div></div>
       <div id="adb-fields" hidden>

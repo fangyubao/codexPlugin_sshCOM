@@ -1,9 +1,10 @@
 # Agent 接入 / Agent API
 
-**已有 MCP / Existing MCP**　读取 `remote_list_devices`，核对 `active_target` 或
-`target_selection.targets`，再传明确的 `session_id` 给 `remote_exec`。
-Use the focused tab for one device or the checked targets for a batch. Verify the requested
-IDs and live sessions before dispatch. The offline command below prints just the relevant schemas.
+**已有 MCP / Existing MCP**　每次操作前通过 `remote_get_target_selection` 读取 `selection.agent_targets`。
+勾选优先，没有勾选时使用当前联动桌面或终端。离线设备不能替换为其他会话。
+Read `selection.agent_targets` before dispatch. A checked set always wins over desktop or terminal
+focus, even when offline. Verify device IDs and pin live session IDs. The task's private Web panel
+shares its MCP process. Use `agent.targets()` with the standalone adapter for the same priority.
 
 ```sh
 python mcp-server/tool_catalog.py --agent remote_list_devices remote_exec remote_exec_batch
@@ -54,8 +55,8 @@ for row in rows:
 | `exit_nonzero`, `error`, `not_connected` | 分设备处理失败 / Investigate each device separately |
 | `needs_confirmation`, `needs_privilege` | 等用户处理 / Wait for the user |
 
-**MCP**　Codex 侧栏与独立 Web 的会话相互独立。已接入 MCP 的 Agent 可直接使用下列工具。
-Embedded MCP clients use their own live sessions. Call these tools directly in the same task.
+**MCP**　当前任务的联动面板和 MCP 共享会话。单独启动的 Web 进程有自己的会话。
+The task's linked panel and MCP share live sessions. A separately started Web process has its own sessions.
 
 1. Never select a fallback device when the requested target is missing or offline.
 2. Use `remote_exec(session_id, command)` or `remote_exec_batch(session_ids, use_selection=false, command)`.

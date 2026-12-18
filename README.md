@@ -1,4 +1,4 @@
-# Remote Device Agent
+# Remote Device Agent · v0.8.2
 
 [中文](#中文文档) · [English](#english-documentation) · [Agent API](integration/AGENT_API.md) · [代码导航 / Code map](ARCHITECTURE.md)
 
@@ -10,6 +10,16 @@ serial or USB ADB. It provides a remote terminal, an SSH file outline, file tran
 guarded bootstrap and privilege workflows.
 
 ## 中文文档
+
+### v0.8.2 使用指南
+
+升级后请在本机运行 `python -m pip install -r mcp-server/requirements.txt` 并重启插件。连接 SSH 后可以使用共享文件夹、系统监控、外设树、开发环境、环境变量和编译部署。远程桌面根据系统选择 Xpra、RDP 或 Shadow。
+
+1. **查找设备**。在设备列表打开「搜索局域网设备」，选择开发板所在网卡。mDNS、SSDP 响应与邻居缓存分开显示。未发布服务的新设备可能只在路由器 DHCP 列表里出现。
+2. **绑定目录**。在「共享文件夹」点击「＋ 绑定」，选择本机目录，填写已有的远端目录。建议先用两个空目录测试，再放入项目文件。请勿绑定含密钥或凭据的目录。
+3. **开启自动双向同步**。在绑定卡片勾选开关并确认。修改任一端的文件后，可以切换到终端继续工作。若双方都修改了同一文件，请先备份并手动合并，让两端内容一致。关闭开关可恢复手动推送和拉取。
+
+同步通过 SFTP 轮询，大目录耗时会更长。服务端需支持 OpenSSH 的原子重命名扩展才能替换远端已有文件。环境变量值会直接显示在名称下方，录屏或分享窗口前请检查敏感信息。
 
 ### 工作区与 Agent 接入
 
@@ -103,6 +113,54 @@ Rockchip Loader / Maskrom 状态。这两种模式没有通用 shell，本插件
 插件安装不会自动调用 MCP 工具；如果刚安装或更新插件，请在新 task 中运行命令，让 Codex
 加载新的工具和面板资源。
 
+### SSH 开发工作台
+
+**共享文件夹** 支持按设备添加、修改与解除本机和远端目录绑定。推送或拉取前会统计缺失文件，同名项和符号链接跳过，解绑保留两端文件。每个绑定可开启自动双向同步。SSH 连接期间每轮后等待约 2 秒，重连恢复。自动复制新增和单端修改，不传播删除，冲突保留两端版本。修改绑定路径后需重新开启。**外设** 支持分级展开和筛选。**环境变量** 直接显示变量值，分享屏幕时请注意隐私。支持名称与远端路径补全，方向键选择、Tab 接受。保存写入 Windows 用户环境或远端用户的 .bashrc、.zshrc、.profile，按字面保存，需新会话加载。请勿存放密钥。
+
+连接后选择 **监控、外设、环境、部署**。监控页约每 2.5 秒采样，其他视图每 10 秒更新底栏，页面隐藏时暂停。仅显示系统提供的指标。外设页展示设备与可读取的驱动信息，未进行功能测试。
+
+环境页根据命令路径检查工具，允许审核并修改安装命令。部署页可使用远程工程，或将所选本地目录全部上传至新的子目录（POSIX SFTP），包括可能存在的密钥文件，请先检查。确认后以当前 SSH 账号执行，单步限时 100 秒。编译失败会跳过运行，超时不保证远端进程退出。已上传的目录保留在服务器。
+
+### Xpra 远程桌面
+
+已有服务时，点顶栏 **桌面**，输入 Xpra HTML5 的 HTTPS 地址，例如 `https://board.example:14500/`。
+在 Xpra 自己的登录页认证。桌面直连不依赖 SSH、模型或外网。远端必须能从此电脑访问。
+**返回** 保留桌面连接，**+** 可打开另一台主机，**×** 关闭当前客户端标签。
+如果服务器禁止嵌入、证书有问题或宿主限制了框架，点 **新窗口打开** 查看浏览器提示。
+
+在 Codex 中运行 `remotecmd`。如果宿主限制嵌入网页，点 **桌面 → 打开当前任务的联动面板**，在这个面板中操作。它和当前任务共用会话，单独启动的本地 Web 则只与连接它的本地适配器共用会话。
+
+- **打开桌面时连接 SSH** 默认开启。可选已保存的 SSH 设备，或输入桌面地址，由插件按已保存的地址或唯一主机匹配。多个账号共用地址时请手动选定。没有关联的桌面会清除单机目标。
+- **Agent 跟随桌面** 默认开启。切换面板内的桌面标签会切换单机目标。只要有勾选，就以勾选列表为准，全部离线也不会转投其他设备。取消最后一个勾选后恢复当前目标。切换外部浏览器窗口不会触发联动。
+- **断线重连** 默认开启。异常断开后自动尝试一次，不会反复弹出密码窗口。SSH 登录失败时可继续使用桌面并点 **重试 SSH**。关闭桌面保留 SSH，主动断开设备会关闭该设备关联的桌面标签。
+- 要持久修改默认值，在设备列表中编辑 SSH 设备，展开桌面设置。地址框内的开关仅用于当前桌面标签。首次连接仍要核对 SSH 主机指纹并按需登录，Xpra 和 SSH 的密码分别输入。
+
+还没有部署服务时，先连上设备，再点终端工具栏的 **桌面** 状态。
+
+| 已成功连接的接口 | 检测和安装行为 |
+| --- | --- |
+| SSH | 连接后自动检测。Agent 使用同一 SSH 会话，普通账号按需在面板授权 sudo。 |
+| USB OTG 上的 ADB | 需要已授权的 Linux root shell。普通 Android、烧录和引导模式无法部署独立 X11 桌面。 |
+| 串口 UART | 登录 Linux，确认停在空闲的 root 提示符。Agent 独占串口直至部署结束。切勿在登录、引导或烧录界面确认。 |
+
+**在 Linux 上部署独立桌面**
+
+1. 在已连接的终端点 **桌面 → Agent 一键部署**。核对设备、连接方式和权限后确认。任务锁定这个标签页原有的连接。切换标签或更改多选不会更换目标。断线后重新检测，已完成的操作会保留。
+2. 本机需要已登录、可联网的 Codex CLI。插件在后台启动临时 Codex 任务，发送系统类型、架构、依赖和服务状态等有限信息。设备地址、凭据和原始终端输出不会写入提示词。Agent 选择处理步骤，插件通过当前连接执行受限的安装、配置、启动和验证操作。打开面板和使用终端无需调用模型。
+3. 展开 **部署权限** 可关闭索引修复和官方网页客户端下载，也可选择开机自启（默认关闭）。Agent 只会临时使用已配置并通过签名设置检查的 PowerTools 或 CRB，且仅限这次安装。下载 [Xpra 官方网页客户端](https://xpra.org/src/) 时，SSH 使用 SFTP 传送，ADB 和串口由设备使用 curl 下载，均核对固定 SHA-256。**高级 · 本地部署选项** 保留无需模型的 SSH 方案。新增 EPEL 源须在这里单独确认。
+4. 自动配置需要运行中的 systemd 235+ 和系统 Python 3.6+。专用服务 `rda-xpra.service` 在虚拟显示 `:100` 使用临时普通用户，仅监听远端 `127.0.0.1:14500`。点击 **通过 SSH 连接桌面**，面板会在兼容的 Xpra 登录页自动填写本次服务启动生成的独立密码。需要手动输入时点底部 **显示桌面密码** 或 **复制密码**。外部直连服务需要其自身的凭据。SSH 需允许本地转发。断开 SSH 会关闭隧道，桌面服务可继续运行。服务停止时，临时主目录 `/run/rda-xpra` 会被清空，请将需要保留的文件存到持久目录。
+
+**连接已有服务**
+**依赖齐全** 表示找到了所需组件。端口是否监听、证书是否受信任、能否成功登录需要分别确认。自定义路径和外置网页服务可能需要手动核实。
+首次部署请按检测窗口里的版本示例，以普通用户启动独立桌面，使用带认证的 WSS 和可信证书。密码文件只允许本人读取，内容不要带行尾换行。
+仅本机回环服务允许 HTTP。不要把密码、令牌或查询参数放入地址栏。
+如果 Xpra 3.x 登录页超时，检查浏览器是否正在请求客户端证书。新建的纯密码认证服务可参考面板内的兼容提示。已有的双向 TLS 服务应保留证书认证，也可联系管理员配置支持 WebSocket 的 HTTPS 反向代理。
+连接 SSH 后打开 **桌面**。Linux 使用内嵌 Xpra，Windows 专业版、企业版、教育版及服务器版优先使用 RDP。Windows 家庭版和 macOS 使用 [Xpra Shadow](https://github.com/Xpra-org/xpra/blob/master/docs/Usage/Shadow.md) 共享已登录且解锁的桌面。
+
+- RDP 使用本机 MSTSC 或 FreeRDP，通过当前 SSH 隧道连接。核对证书后在客户端登录 Windows。Agent 可在管理员会话中启用 RDP 并启动 TermService，要求 NLA 已开启。插件不改防火墙，现有规则仍可能允许网络访问。**断开 RDP 隧道** 保留 SSH 和系统服务。
+- Shadow 要求本机有 Xpra 客户端。Agent 可在远端用 WinGet 或经校验的 macOS 12+ 安装包安装 Xpra。Mac 需允许写入应用目录并手动授权录屏和辅助功能。原生客户端会独立验证 SSH，退出客户端结束共享。已有 HTTPS 服务仍可内嵌。
+- 原生窗口在插件外运行。Agent 跟随插件中选中的 SSH 标签，设备多选优先。切换外部窗口焦点不会改变目标。
+
 ### 终端和文件工作区
 
 SSH 连接后，终端和文件大纲共享当前远程目录。直接点击终端即可输入，不需要经过 Codex
@@ -181,6 +239,16 @@ node --check mcp-server/launch.js
 - 更新插件后仍看到旧面板时，关闭旧标签页并新建 task；必要时重启 Codex 以清理宿主缓存。
 
 ## English documentation
+
+### Getting started with v0.8.2
+
+After upgrading, run `python -m pip install -r mcp-server/requirements.txt` locally and restart the plugin. Connect over SSH to use shared folders, monitoring, the hardware tree, development tools, environment variables, and build and deployment workflows. Desktop options include Xpra, RDP and Shadow depending on the host.
+
+1. **Find a device.** Open **搜索局域网设备** and choose the network adapter connected to your board. The panel distinguishes mDNS and SSDP replies from cached neighbors. For silent devices, check the router’s DHCP leases.
+2. **Pair directories.** In **共享文件夹**, choose **＋ 绑定**, select a local folder and enter an existing remote directory. Try two empty folders first. Keep keys and credentials outside the pair.
+3. **Turn on automatic two-way sync.** Check **自动双向同步** and confirm. Changes propagate while you work in another tab. If both sides change the same file, back up and merge the two versions manually until their contents match. Turn the switch off to restore manual push and pull.
+
+SFTP polling can take longer on large trees. Replacing existing remote files requires the OpenSSH atomic rename extension. Environment values appear directly below their names. Check for sensitive values before recording or sharing the screen.
 
 ### Workspace and Agent integration
 
@@ -284,6 +352,63 @@ devices. The panel does not flash firmware or provide shells in these boot modes
 
 Installing or updating a plugin does not invoke an MCP tool automatically. Start a new task after an
 install/update so Codex loads the current tools and panel resource.
+
+### SSH development workbench
+
+**共享文件夹** pairs local and remote directories per device. Preview and copy missing files over SFTP in either direction. Existing files and symlinks are skipped. Unbinding preserves both directories. Enable automatic two-way sync per pair to propagate new files and single-sided edits over SSH. Polling resumes on reconnect with a two-second delay between passes. Deletes and conflicts do not overwrite the other side. Changing paths disables automatic sync. **外设** shows a searchable hierarchy. **环境变量** shows unmasked values and suggests names and remote paths (arrows and Tab). Values are literal and persist in the Windows user environment or .bashrc, .zshrc or .profile. Start a session that loads the profile. Keep secrets out of these files.
+
+Open **监控** for metrics, **外设** for hardware and driver inventory, **环境** for tool detection and reviewed installs, or **部署** for build and run. Metrics depend on OS support. Sampling pauses when the document is hidden. Inventory does not test device functionality.
+
+Use a remote project or upload a complete local folder to a fresh POSIX SFTP subdirectory. Check for secrets first. Commands run as the SSH account after confirmation. Each step has a 100-second timeout, which may leave remote processes running. A failed build skips execution. Uploaded projects remain on the host.
+
+### Xpra remote desktop
+
+For an existing server, open **桌面** (Desktop) in the header, enter the Xpra HTML5 HTTPS address
+such as `https://board.example:14500/`, and sign in on the server's own page. The browser connects directly
+without an SSH session or model. **返回** keeps the desktop open, **+** adds another host, and **×** closes
+the current client tab. Use **新窗口打开** if embedding is restricted or to inspect certificate errors.
+
+Run `remotecmd` in Codex. If embedding is restricted, choose **桌面 → 打开当前任务的联动面板**
+to use the panel served by this task. Its SSH sessions and selection are shared with this task.
+A separately launched Web service shares its sessions only with clients of that service.
+
+- SSH linking defaults to on. Pick a saved SSH profile or enter the desktop address. Matching uses an
+  explicit saved address or a unique host. Pick an account manually for ambiguous addresses.
+- The Agent follows desktop tabs in the panel by default. Any checked set wins, even if every checked device
+  is offline. Clearing all checks restores the focused target. An unbound desktop clears single-device focus.
+  Switching external browser windows cannot change the target.
+- Unexpected SSH loss triggers one silent reconnect by default. Retry manually if authentication is needed.
+  Closing a desktop keeps SSH open. Disconnecting a device closes its associated desktop tabs.
+- Edit the SSH profile to save defaults. Switches in the desktop connection dialog apply to that tab only.
+  Verify SSH host keys and authenticate to SSH and Xpra separately.
+
+To set up a host, connect first and click the desktop status in the terminal toolbar.
+
+| Connected transport | Readiness and installation |
+| --- | --- |
+| SSH | The agent uses the connected session. Authorize sudo through the panel if needed. |
+| USB OTG with ADB | Requires an authorized Linux root shell. Android, bootloader and flashing modes cannot host this desktop. |
+| UART | Confirm an idle Linux root prompt. The agent reserves the console for the entire job. Never confirm at a login prompt, bootloader or flashing screen. |
+
+Linux checks cover Xpra server components, HTML5 assets, a virtual display, X authorization and a desktop or window manager.
+
+**Deploy a headless Linux desktop**
+
+1. Choose **桌面 → Agent 一键部署** in a connected terminal. Review the device, connection and permissions, then confirm. The job stays with that connection even when you switch tabs or change the multi-selection. After a disconnect, check again. Completed steps remain in place.
+2. Agent deployment needs a signed-in Codex CLI with network access on the local computer. A temporary background task receives a limited set of system, architecture, package and service facts. Its prompt excludes addresses, credentials and raw terminal output. Codex selects the next action. The plugin runs predefined installation, configuration, startup and verification steps through the original connection. The panel and terminal work independently of the model.
+3. Expand **部署权限** to opt out of index repairs and [official HTML5 downloads](https://xpra.org/src/) or enable boot startup (off by default). The agent may use an existing PowerTools or CRB repository for a single installation after checking its signature settings. HTML5 assets use SFTP over SSH or curl on the device over ADB and UART. All paths verify a pinned SHA-256. **高级 · 本地部署选项** offers a model-free SSH workflow. Adding EPEL requires separate approval there.
+4. Automatic service configuration requires systemd 235+ running and a system Python 3.6+. A dedicated `rda-xpra.service` runs as a temporary unprivileged user on display `:100`, listening only on remote `127.0.0.1:14500`. Choose **通过 SSH 连接桌面** for automatic sign-in on compatible embedded Xpra pages. Use **显示桌面密码** or **复制密码** for manual entry. Direct connections require the credentials of that Xpra service. SSH must permit local forwarding. Disconnecting SSH closes the tunnel and leaves the service running. Save work outside the temporary home `/run/rda-xpra`, which is removed when the service stops.
+
+**Connect to an existing service**
+Check the listening port, TLS certificate and login separately. Custom installations might need manual verification.
+For a new service, adapt the version-specific example in the panel to start a headless desktop as a regular user.
+Configure authenticated WSS with a trusted certificate and a private password file without a trailing newline.
+HTTP is accepted only on loopback. Keep credentials and query parameters out of URLs.
+If Xpra 3.x stalls at login, check for a client certificate prompt. The panel includes a compatibility hint for new password-only services. Keep mutual TLS on existing deployments or ask the administrator for an HTTPS reverse proxy with WebSocket support.
+After SSH login, open **桌面**. Linux uses embedded Xpra. Windows Pro, Enterprise, Education and Server prefer RDP over the current SSH tunnel using local MSTSC or FreeRDP. Verify the certificate and sign in to Windows. With approval, an elevated SSH session can enable RDP and start TermService when NLA is already on. Existing firewall rules remain in effect. Disconnecting the tunnel leaves SSH and the service running.
+
+Windows Home and macOS use Xpra Shadow on an unlocked graphical session. Install Xpra locally. The Agent can install the remote app via WinGet or a verified macOS 12+ disk image with a writable Applications directory. Grant Mac screen recording and accessibility permissions locally. The native client authenticates SSH separately. Close it to end sharing. External window focus does not change Agent targeting. The selected SSH tab controls the target unless devices are checked.
+See [Xpra Desktop](https://github.com/Xpra-org/xpra/blob/master/docs/Usage/Desktop.md), [authentication](https://github.com/Xpra-org/xpra/blob/master/docs/Usage/Authentication.md) and [Shadow](https://github.com/Xpra-org/xpra/blob/master/docs/Usage/Shadow.md).
 
 ### Terminal and file workspace
 

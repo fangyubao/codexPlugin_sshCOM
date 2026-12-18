@@ -7,6 +7,15 @@ aside { display:flex; flex-direction:column; min-width:0; min-height:0; overflow
 .search input[type=search] { padding:7px 9px 7px 33px; font-size:12px; border-color:var(--line); }
 .selection-actions, .transfer-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:0 13px 9px; }
 .selection-actions button, .transfer-actions button { gap:4px; padding:5px 2px; }
+#lan-results .lan-new { border-color:currentColor; font-weight:700; }
+#lan-interface { max-width:100%; margin-bottom:10px; }
+#lan-open { flex:none; margin:0 13px 10px; }
+#lan-dialog .note { margin:12px 0; }
+#lan-filter { flex:1; min-width:0; }
+#lan-results { display:grid; gap:6px; max-height:48vh; overflow:auto; }
+#lan-results button { display:grid; text-align:left; justify-content:stretch; height:auto; padding:10px; font:13px var(--mono); gap:5px; }
+#lan-results small { color:var(--muted); white-space:normal; overflow-wrap:anywhere; }
+#lan-pick { margin-bottom:8px; }
 .device-list { padding:0 8px; flex:1 0 100px; overflow:auto; }
 #device-saved { font-size:12px; line-height:1.5; color:var(--good); margin:0 14px 8px; overflow-wrap:anywhere; }
 .device-list.no-match::after { display:block; padding:14px; color:var(--muted); text-align:center; content:"没有匹配的设备"; }

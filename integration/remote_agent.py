@@ -69,6 +69,11 @@ class Agent:
         except (KeyError, TypeError):
             raise AgentError("Invalid device list") from None
 
+    def targets(self) -> list[Device]:
+        """Resolve the current scope, including offline checked devices."""
+        devices = self.devices()
+        return [d for d in devices if d.selected] or [d for d in devices if d.active]
+
     def run(self, targets: list[Device], command: str, *, timeout: int = 60) -> list[dict]:
         """Pin exact sessions, then submit one batch. Inspect each returned row's status."""
         targets = tuple(targets)

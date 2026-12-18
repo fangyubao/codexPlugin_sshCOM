@@ -1,7 +1,9 @@
 import { $, state } from "./state.js";
+import { renderXpraCheck } from "./xpra-check.js";
 
 // These paths are authored locally. Device names and terminal output always use textContent.
 const paths = {
+  desktop: "M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2 M12 17v4 M7 21h10",
   terminal: "M4 5l7 7-7 7 M13 19h7",
   sidebar: "M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2 M9 3v18",
   refresh: "M20 11a8 8 0 1 0-2 7 M20 4v7h-7",
@@ -109,6 +111,7 @@ export function renderLayout() {
   app.classList.toggle("live", live);
   $("landing").hidden = live;
   $("workspace").hidden = $("toolbar").hidden = !live;
+  renderXpraCheck();
   $("focus-mode").disabled = !live;
   if (!live) focusMode(false);
   $("explorer").classList.toggle("hidden", !ssh);

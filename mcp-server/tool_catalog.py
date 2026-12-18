@@ -22,7 +22,7 @@ MAX_PROXY_CONNECTIONS = 64
 MAX_PROXY_IDLE_TIMEOUT = 3600
 
 # MCP hosts can cache HTML across reinstalls. Bump the URI with panel changes.
-UI_URI = "ui://remote-device-agent/remote-panel-v15.html"
+UI_URI = "ui://remote-device-agent/remote-panel-v30.html"
 UI_ENTRYPOINT_META = {
     "ui": {"resourceUri": UI_URI, "visibility": ["app", "model"]},
     # Codex Desktop uses the thread entrypoint in the side panel's new-tab picker.
@@ -69,7 +69,7 @@ def _panel() -> list[Tool]:
     return [
         tool_definition(
             "remote_open_panel",
-            "Open Remote Connections to select an SSH, serial or USB ADB device.",
+            "Open Remote Connections for SSH, serial, USB ADB or linked Xpra desktops. The task panel shares this server's live sessions.",
             {},
             title="远程连接",
             annotations=_READ_ONLY,
@@ -91,6 +91,11 @@ def _devices() -> list[Tool]:
             {},
         ),
         tool_definition(
+            "remote_lan_neighbors",
+            "Discover local multicast services on a selected private IPv4 interface.",
+            {"interface":_STRING}, _meta={"ui":{"resourceUri":UI_URI,"visibility":["app"]}},
+        ),
+        tool_definition(
             "remote_list_usb_devices",
             "List ADB devices and Rockchip Loader/Maskrom devices with local tools. Does not "
             "flash or reboot.",
@@ -110,13 +115,13 @@ def _devices() -> list[Tool]:
         ),
         tool_definition(
             "remote_get_target_selection",
-            "Get the current panel-selected agent targets and their live session state. Selection "
-            "is task-local and contains no credentials.",
+            "Resolve current Agent targets before acting. Use selection.agent_targets. Checked devices always "
+            "take priority over the focused desktop or terminal. Never substitute another session for an offline target.",
             {},
         ),
         tool_definition(
             "remote_upsert_device",
-            "Create or update a device profile. Never include plaintext secrets.",
+            "Create or update a device profile. For SSH, metadata.xpra may contain url, ssh, reconnect and follow. Never include plaintext secrets.",
             {"device": {"type": "object"}},
             ["device"],
         ),
@@ -144,7 +149,7 @@ def _devices() -> list[Tool]:
             "remote_store_credential",
             "UI/local setup action: store one secret in the OS keyring or an ephemeral process "
             "store. Never ask the model to invent a secret.",
-            {"credential_ref": _STRING, "secret": _STRING, "kind": _STRING},
+            {"credential_ref": _STRING, "secret": _STRING, "kind": _STRING, "require_persistent": {"type":"boolean"}},
             ["credential_ref", "secret"],
         ),
     ]
@@ -218,6 +223,19 @@ def _commands() -> list[Tool]:
     }
     return [
         tool_definition(
+            "remote_workspace_settings",
+            "Panel-only SSH folder bindings and user environment.",
+            {"session_id":_STRING,"panel_token":_STRING,"action":_STRING,"id":_STRING,"local":_STRING,
+             "remote":_STRING,"key":_STRING,"value":_STRING,"direction":_STRING,"approved":_BOOLEAN},
+            ["session_id","panel_token","action"], _meta={"ui":{"resourceUri":UI_URI,"visibility":["app"]}},
+        ),
+        tool_definition(
+            "remote_workbench",
+            "Read SSH system metrics, hardware inventory or development tools.",
+            {"session_id":_STRING,"page":{"type":"string","enum":["monitor","hardware","environment"]}},
+            ["session_id","page"], annotations=_READ_ONLY,
+        ),
+        tool_definition(
             "remote_exec",
             "Execute a command on a connected device. Use as_admin=true only after "
             "remote_elevate; destructive commands require approved=true.",
@@ -287,6 +305,73 @@ def _terminal() -> list[Tool]:
                 "approved": _BOOLEAN,
             },
             ["session_id"],
+        ),
+        tool_definition(
+            "remote_xpra_check",
+            "Check this connected device for Xpra desktop prerequisites. Serial requires user confirmation at a Linux shell.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING, "confirm_serial": _BOOLEAN},
+            ["session_id", "device_id", "panel_token"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_install",
+            "Recheck and install the specific Xpra package plan approved in this device's panel.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING, "plan_id": _STRING, "confirmed": _BOOLEAN},
+            ["session_id", "device_id", "panel_token", "plan_id", "confirmed"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_deploy",
+            "Start the deployment approved in the current SSH panel. No client commands or URLs.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING,
+             "plan_id": _STRING, "approved": _BOOLEAN, "asset_approved": _BOOLEAN,
+             "options": {"type": "object", "oneOf": [
+                        {"additionalProperties": False, "properties": {"source": {"const": True}}, "required": ["source"]},
+                        {"additionalProperties": False,
+                         "properties": {flag: _BOOLEAN for flag in ("install", "configure", "start", "autostart")},
+                         "required": ["install", "configure", "start", "autostart"]}]}},
+            ["session_id", "device_id", "panel_token", "plan_id", "approved", "options"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_native",
+            "Launch the current SSH device's verified native desktop client or disconnect its RDP tunnel.",
+            {"session_id":_STRING, "device_id":_STRING, "panel_token":_STRING, "operation":_STRING,
+             "protocol":_STRING, "port":{"type":"integer"}, "approved":_BOOLEAN},
+            ["session_id","device_id","panel_token","operation","approved"],
+            _meta={"ui":{"resourceUri":UI_URI,"visibility":["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_agent",
+            "Use local Codex to deploy an Xpra desktop via this confirmed SSH, Linux ADB or UART session.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING,
+             "approved": _BOOLEAN, "confirm_serial": _BOOLEAN, "native_action":_STRING,
+             "options": {"type": "object", "additionalProperties": False,
+                         "properties": {flag: _BOOLEAN for flag in ("autostart", "allow_assets", "allow_repo")},
+                         "required": ["autostart", "allow_assets", "allow_repo"]}},
+            ["session_id", "device_id", "panel_token", "approved", "options"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_progress",
+            "Read a bounded deployment log from this connected device.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING, "job_id": _STRING},
+            ["session_id", "device_id", "panel_token", "job_id"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_stop",
+            "Stop only the verified plugin desktop after explicit confirmation. Keep SSH and boot settings.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING, "approved": {"type":"boolean"}},
+            ["session_id", "device_id", "panel_token", "approved"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
+        ),
+        tool_definition(
+            "remote_xpra_tunnel",
+            "Connect the managed desktop over this SSH session only. The panel gets the address and password privately.",
+            {"session_id": _STRING, "device_id": _STRING, "panel_token": _STRING},
+            ["session_id", "device_id", "panel_token"],
+            _meta={"ui": {"resourceUri": UI_URI, "visibility": ["app"]}},
         ),
         # The clipboard text is available only to the panel through MCP _meta.
         tool_definition(

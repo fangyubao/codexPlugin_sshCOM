@@ -5,7 +5,7 @@ import { rollup } from "rollup";
 
 const here = name => new URL(name, import.meta.url);
 const read = async name => (await readFile(here(name), "utf8")).replaceAll("\r\n", "\n").trimEnd();
-const css = await Promise.all(["base", "devices", "workspace", "terminal", "dialogs", "responsive", "drop-upload"]
+const css = await Promise.all(["base", "devices", "workspace", "terminal", "dialogs", "responsive", "drop-upload", "xpra-viewer", "xpra-check"]
   .map(name => read("styles/" + name + ".css")));
 const bundle = await rollup({
   input: fileURLToPath(here("src/main.js")),
@@ -14,7 +14,7 @@ const bundle = await rollup({
 const { output } = await bundle.generate({ format: "iife", indent: "  " });
 await bundle.close();
 
-const script = output[0].code;
+const script = output[0].code.replaceAll("\r\n", "\n");
 if (output.length !== 1 || /<\/script/i.test(script) || /<\/style/i.test(css.join(""))) {
   throw new Error("Panel requires a single inline script and style.");
 }

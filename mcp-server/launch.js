@@ -4,6 +4,13 @@
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
+// Some desktop hosts start plugins with a reduced environment. Restore the
+// default roaming profile before Python resolves user packages and keyrings.
+if (process.platform === "win32" && !process.env.APPDATA && process.env.USERPROFILE) {
+  const roaming = path.join(process.env.USERPROFILE, "AppData", "Roaming");
+  if (require("node:fs").existsSync(roaming)) process.env.APPDATA = roaming;
+}
+
 const server = path.join(__dirname, "server.py");
 const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
 let selected = null;

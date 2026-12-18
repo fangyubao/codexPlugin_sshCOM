@@ -486,6 +486,15 @@ class DeviceStore:
 
     def upsert(self, raw: Dict[str, Any]) -> Device:
         _validate_profile_secrets(raw)
+        if isinstance(raw.get("metadata"), dict) and "xpra" in raw["metadata"]:
+            from profile_edit import validate_xpra_settings
+            try:
+                settings = validate_xpra_settings(raw["metadata"]["xpra"])
+            except ValueError as exc:
+                raise RDAError(str(exc)) from exc
+            if str(raw.get("kind", "ssh")).lower() != "ssh":
+                raise RDAError("桌面 SSH 联动只能绑定 SSH 设备。")
+            raw = {**raw, "metadata": {**raw["metadata"], "xpra": settings}}
         with self._lock:
             incoming = Device.from_dict(raw)
             old = self.devices.get(incoming.id)
@@ -723,15 +732,26 @@ class BaseSession:
         # A short-lived capability delivered only through MCP Apps _meta authorizes raw keyboard
         # writes from the local panel. Model/tool callers should use guarded remote_exec instead.
         self.panel_input_token = secrets.token_urlsafe(24)
+        self.xpra_install_lock = threading.Lock()
+        self.xpra_console_busy = False
+        self.xpra_job = None
+        self.xpra_tunnel = None
+        self.native_desktop = None
         self.created_at = iso_now()
         self.cwd = device.workspace or "~"
         self.connected = False
         self.lock = threading.RLock()
 
+    @property
+    def xpra_agent_busy(self):
+        job = self.xpra_job
+        return bool(job and job.agent and job.snapshot()["status"] == "running")
+
     def status(self) -> Dict[str, Any]:
         return {
             "session_id": self.id,
             "device_id": self.device.id,
+            "xpra_agent_busy": self.xpra_agent_busy,
             "kind": self.kind,
             "connected": self.connected,
             "cwd": self.cwd,
@@ -766,6 +786,7 @@ class SSHSession(BaseSession):
         # SFTP does not perform shell expansion, so retain the canonical login
         # directory separately for UI paths such as `~` and `~/project`.
         self.login_cwd: Optional[str] = None
+        self.windows_shell = False
         self.transfer: Optional[TransferJob] = None
 
     def status(self) -> Dict[str, Any]:
@@ -860,6 +881,16 @@ class SSHSession(BaseSession):
             self.client.close()
             self.client = None
             message = str(exc)
+            auth_error = getattr(paramiko, "AuthenticationException", None)
+            if isinstance(auth_error, type) and isinstance(exc, auth_error):
+                if "not permitted" in message.lower() or "bad authentication type" in message.lower():
+                    raise RDAError("SSH 服务器不支持当前登录方式，请检查服务器允许的认证方式。") from None
+                if "timeout" in message.lower() or "timed out" in message.lower():
+                    raise RDAError("SSH 登录验证超时，请检查网络和主机状态。") from None
+                if password_value:
+                    raise RDAError("SSH 服务器拒绝了登录，请检查账号或密码是否错误。") from None
+            if self.device.password_ref and not password_value and "no authentication methods" in message.lower():
+                raise RDAError("本机凭据库未能读取已保存的 SSH 密码。") from None
             if "not found in known_hosts" in message.lower() or "host key" in message.lower():
                 message += "; inspect the fingerprint and reconnect with trust_on_first_use=true if it is expected"
             raise RDAError(f"SSH connection failed: {message}") from exc
@@ -908,6 +939,11 @@ class SSHSession(BaseSession):
                 self.workspace_error = f"configured workspace unavailable: {str(exc) or requested_workspace}"
                 if fallback_error:
                     self.workspace_error += f"; login directory fallback failed: {fallback_error}"
+        import folder_watch
+        try:
+            folder_watch.refresh(self,folder_watch.config(config_dir(),self.device),_profile_write_lock)
+        except (OSError,ValueError):
+            self.workspace_error += " 自动同步配置读取失败"
         return self.status()
 
     def _ensure(self) -> None:
@@ -1031,10 +1067,16 @@ class SSHSession(BaseSession):
             except Exception:
                 pass
 
-    def exec(self, command: str, cwd: Optional[str], timeout: int, get_pty: bool = False) -> Dict[str, Any]:
+    def exec(self, command: str, cwd: Optional[str], timeout: int, get_pty: bool = False, *,
+             omit_cwd: bool = False, _stdin_secret: Optional[str] = None, _on_line=None) -> Dict[str, Any]:
         self._ensure()
+        if _stdin_secret is not None and get_pty:
+            raise RDAError("privileged input requires a non-echoing channel")
         workdir = cwd or self.cwd
-        wrapped = f"cd -- {shlex.quote(workdir)} && {command}"
+        # A platform probe may be talking to Windows OpenSSH, with no POSIX cd.
+        if self.windows_shell and not omit_cwd and cwd and cwd not in (self.login_cwd, ".", "~"):
+            raise RDAError("Windows SSH 请在命令中明确指定目录，或使用登录目录。")
+        wrapped = command if omit_cwd or self.windows_shell else f"cd -- {shlex.quote(workdir)} && {command}"
         try:
             timeout_sec = max(1, int(timeout))
         except Exception as exc:
@@ -1066,7 +1108,23 @@ class SSHSession(BaseSession):
             if timed_out.is_set():
                 self._close_exec_resources(stdin, stdout, stderr)
                 raise TimeoutError(f"command exceeded {timeout_sec}s timeout")
-            out = self._decode_remote(stdout.read(MAX_OUTPUT))
+            if _stdin_secret is not None:
+                stdin.write(_stdin_secret + "\n")
+                stdin.flush()
+                stdin.channel.shutdown_write()
+            if _on_line is None:
+                out = self._decode_remote(stdout.read(MAX_OUTPUT))
+            else:
+                # Package jobs merge stderr into stdout. Drain through EOF and
+                # retain a bounded tail for local diagnostics, never raw logs.
+                tail = bytearray()
+                while chunk := stdout.readline(4096):
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode("utf-8", "replace")
+                    tail.extend(chunk)
+                    del tail[:-8192]
+                    _on_line(self._decode_remote(chunk))
+                out = self._decode_remote(tail)
             err = self._decode_remote(stderr.read(MAX_OUTPUT))
             code = stdout.channel.recv_exit_status()
         except Exception as exc:
@@ -1090,42 +1148,24 @@ class SSHSession(BaseSession):
 
     def _exec_with_input(self, command: str, secret: str, cwd: Optional[str], timeout: int) -> Dict[str, Any]:
         """Run a command while sending a secret only to the remote stdin channel."""
-        self._ensure()
-        workdir = cwd or self.cwd
-        wrapped = f"cd -- {shlex.quote(workdir)} && {command}"
-        try:
-            stdin, stdout, stderr = self.client.exec_command(wrapped, get_pty=True, timeout=max(1, int(timeout)))
-            stdin.write(secret + "\n")
-            stdin.flush()
-            try:
-                stdin.channel.shutdown_write()
-            except Exception:
-                pass
-            out = self._decode_remote(stdout.read(MAX_OUTPUT))
-            err = self._decode_remote(stderr.read(MAX_OUTPUT))
-            code = stdout.channel.recv_exit_status()
-        except Exception as exc:
-            raise RDAError(f"privileged command failed: {exc}") from exc
-        return {"stdout": out, "stderr": err, "exit_code": code, "cwd": workdir}
+        return self.exec(command, cwd, timeout, _stdin_secret=secret)
 
     def elevate(self, credential_store: CredentialStore, credential_ref: Optional[str] = None, password: Optional[str] = None, remember_seconds: int = 900, save_credential: bool = False) -> Dict[str, Any]:
         self._ensure()
         explicit_ref = credential_ref or self.device.admin_password_ref
         ref = explicit_ref or f"{self.device.id}:admin-password"
-        if password:
-            if save_credential:
-                credential_store.set(ref, password)
-            else:
-                self.session_admin_password = password
         # A freshly entered one-time password must take precedence over a stale saved value.
         secret = password if password else (credential_store.get(ref) or self.session_admin_password)
         if not secret:
             raise RDAError("administrator credential is not available; provide it through the local UI")
         target_user = self.device.admin_username
         target_flag = f" -u {shlex.quote(target_user)}" if target_user else ""
-        result = self._exec_with_input(f"sudo -S -p ''{target_flag} -v", secret, self.cwd, 20)
+        result = self._exec_with_input(f"sudo -S -p ''{target_flag} -v", secret, "/", 20)
         if result.get("exit_code") != 0:
-            raise RDAError(redact(result.get("stderr") or result.get("stdout") or "sudo authentication failed"))
+            raise RDAError("sudo authentication failed，请检查密码与 sudo 权限。")
+        if password and save_credential:
+            credential_store.set(ref, password)
+        self.session_admin_password = secret
         self.admin_active = True
         self.admin_expires_at = time.time() + max(30, int(remember_seconds or self.device.sudo_timeout_sec or 900))
         return self.status()
@@ -1148,16 +1188,31 @@ class SSHSession(BaseSession):
             # Revocation is best effort during disconnect/expiry; never hide the original action.
             pass
 
-    def admin_exec(self, command: str, cwd: Optional[str], timeout: int, get_pty: bool = False) -> Dict[str, Any]:
+    def admin_exec(self, command: str, cwd: Optional[str], timeout: int, get_pty: bool = False, *,
+                   use_lease_secret: bool = False, _on_line=None) -> Dict[str, Any]:
         status = self.status()
         if not status.get("admin_active"):
             raise RDAError("administrator privilege is not active; call remote_elevate first")
         target_user = self.device.admin_username
         target_flag = f" -u {shlex.quote(target_user)}" if target_user else ""
-        result = self.exec(f"sudo -n{target_flag} sh -c {shlex.quote(command)}", cwd, timeout, get_pty=get_pty)
+        if use_lease_secret:
+            # An installation runs on a new channel. A per-tty sudo timestamp
+            # cannot be relied on here. Keep stdin private even for NOPASSWD.
+            secret = self.session_admin_password
+            if not secret:
+                raise RDAError("请重新授权当前设备的管理员权限。")
+            script = shlex.quote("exec </dev/null; " + command)
+            wrapper = f"sudo -S -p ''{target_flag} sh -c {script}"
+            if _on_line is None:
+                result = self._exec_with_input(wrapper, secret, cwd, timeout)
+            else:
+                result = self.exec(wrapper, cwd, timeout, _stdin_secret=secret, _on_line=_on_line)
+        else:
+            result = self.exec(f"sudo -n{target_flag} sh -c {shlex.quote(command)}", cwd, timeout, get_pty=get_pty)
         if result.get("exit_code") != 0 and "password" in (result.get("stderr") or "").lower():
             self.admin_active = False
             self.admin_expires_at = None
+            self.session_admin_password = None
         return result
 
     def change_directory(self, path: str, sync_shell: bool = True) -> str:
@@ -1206,10 +1261,11 @@ class SSHSession(BaseSession):
             except (LookupError, TypeError):
                 self.shell_encoding = "utf-8"
                 self.shell_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-            try:
-                self.shell_write(f"cd -- {shlex.quote(self.cwd)}\n")
-            except Exception:
-                pass
+            if self.cwd != self.login_cwd and not self.windows_shell:
+                try:
+                    self.shell_write(f"cd -- {shlex.quote(self.cwd)}\n")
+                except Exception:
+                    pass
         return {"session_id": self.id, "shell_open": True, "cwd": self.cwd}
 
     def shell_write(
@@ -1271,6 +1327,8 @@ class SSHSession(BaseSession):
         """
         if self.shell is None:
             self.open_shell()
+        if getattr(self.shell, "closed", False) is True and not self.shell.recv_ready():
+            raise RDAError("SSH 终端已关闭。")
         if low_latency or poll_only:
             chunks: List[bytes] = []
             total = 0
@@ -1426,9 +1484,19 @@ class SSHSession(BaseSession):
 
     def close(self) -> None:
         with self.lock:
+            if getattr(self, "folder_watch", None):
+                self.folder_watch.stop.set()
+                self.folder_watch.wake.set()
+                self.folder_watch = None
             try:
                 if self.transfer:
                     self.transfer.cancel()
+                if self.native_desktop:
+                    import desktop_protocols
+                    desktop_protocols.close(self)
+                if self.xpra_tunnel:
+                    self.xpra_tunnel.close()
+                    self.xpra_tunnel = None
                 if self.admin_active:
                     self.lock_privilege()
                 # Close each layer independently.  A partially initialized or already-closed
@@ -1533,6 +1601,18 @@ class SerialSession(BaseSession):
         append_newline: bool = False,
         key: Any = None,
     ) -> int:
+        # A confirmed serial probe must own the console until it consumes its
+        # end marker. The ordinary terminal poller cannot consume those bytes.
+        if self.xpra_console_busy or self.xpra_agent_busy or not self.lock.acquire(timeout=0.25):
+            raise RDAError("串口正忙，请等当前设备操作结束后再输入。")
+        try:
+            if self.xpra_console_busy or self.xpra_agent_busy:
+                raise RDAError("Agent 正在独占串口进行部署，请稍后输入。")
+            return self._write_locked(data, data_base64, append_newline, key)
+        finally:
+            self.lock.release()
+
+    def _write_locked(self, data: str, data_base64: Optional[str], append_newline: bool, key: Any) -> int:
         self._ensure()
         payload = encode_shell_input(
             data=data,
@@ -1561,6 +1641,14 @@ class SerialSession(BaseSession):
         low_latency: bool = False,
         poll_only: bool = False,
     ) -> str:
+        if self.xpra_console_busy or self.xpra_agent_busy or not self.lock.acquire(timeout=0.05):
+            return ""
+        try:
+            return self._read_locked(max_bytes, wait_ms, low_latency, poll_only)
+        finally:
+            self.lock.release()
+
+    def _read_locked(self, max_bytes: int, wait_ms: int, low_latency: bool, poll_only: bool) -> str:
         self._ensure()
         if low_latency or poll_only:
             chunks: List[bytes] = []
@@ -2432,7 +2520,7 @@ class SessionManager:
                     self.disconnect(current.id)
                     continue
                 if current.device.id == device_id and current.connected:
-                    return current.status()
+                    return {**current.status(), "reused": True}
             session_id = str(uuid.uuid4())
             session: BaseSession
             if device.kind == "ssh":
@@ -2498,7 +2586,13 @@ class SessionManager:
                 active.device = updated
                 if isinstance(active, SSHSession):
                     if args.get("admin_password"):
-                        active.session_admin_password = None
+                        # Persisting a just-verified sudo password must not
+                        # invalidate the lease that authorized this operation.
+                        if not (active.admin_active and active.session_admin_password == args["admin_password"]
+                                and "admin_username" not in patch):
+                            active.session_admin_password = None
+                            active.admin_active = False
+                            active.admin_expires_at = None
                     if args.get("password"):
                         active.session_password = None
             return updated
@@ -2525,6 +2619,7 @@ class SessionManager:
 
 class App:
     def __init__(self) -> None:
+        self._task_panel = None
         self.devices = DeviceStore()
         self.credentials = CredentialStore()
         self.audit = AuditLog()
@@ -2540,6 +2635,8 @@ class App:
 
     def close(self) -> None:
         """Release listeners and remote sessions when the MCP process is stopping."""
+        if self._task_panel is not None:
+            self._task_panel.close()
         self.proxies.stop_all()
         for session_id in list(self.sessions.sessions):
             try:
@@ -2617,6 +2714,7 @@ class App:
             "cwd",
             "created_at",
             "admin_active",
+            "xpra_agent_busy",
             "admin_expires_at",
             "sftp_available",
             "native_file_drag",
@@ -2681,8 +2779,13 @@ class App:
                         self._target_selection_active_device_id = None
                 active_device_id = None
         connected_session_ids = [str(item["session_id"]) for item in targets if item.get("connected") and item.get("session_id")]
+        # Checked devices are authoritative even if all of them are offline.
+        effective = targets if selected_ids else ([active_target] if active_target else [])
         return {
             "scope": "current-mcp-task",
+            "agent_scope": "checked" if selected_ids else "focused" if active_target else "none",
+            "agent_targets": effective,
+            "agent_session_ids": [t["session_id"] for t in effective if t.get("connected") and t.get("session_id")],
             "persisted": False,
             "updated_at": updated_at,
             "device_ids": selected_ids,
@@ -3015,6 +3118,9 @@ class App:
                     removed_refs.append(ref)
             self.audit.record("remove_device", device_id, {"credential_refs_removed": len(removed_refs)})
             return {"device_id": device_id, "removed": True, "credentials_removed": removed_refs}
+        if name == "remote_lan_neighbors":
+            from lan_neighbors import discover
+            return discover(args.get("interface"))
         if name == "remote_list_usb_devices":
             return usb_otg.discover()
         if name == "remote_list_serial_ports":
@@ -3024,7 +3130,10 @@ class App:
         if name == "remote_store_credential":
             # This tool is intentionally useful to the UI, but its description tells the model not
             # to source secrets from chat.  The value is never returned or audited.
-            self.credentials.set(str(args["credential_ref"]), str(args["secret"]))
+            if args.get("require_persistent") is True:
+                self.credentials.store_replacement(str(args["credential_ref"]), str(args["secret"]))
+            else:
+                self.credentials.set(str(args["credential_ref"]), str(args["secret"]))
             return {"credential_ref": str(args["credential_ref"]), "stored": True, "backend": self.credentials.backend}
         if name == "remote_connect":
             result = self.sessions.connect(args["device_id"], bool(args.get("trust_on_first_use", False)), args.get("password"), args.get("passphrase"), bool(args.get("save_credential", False)))
@@ -3032,7 +3141,14 @@ class App:
         if name == "remote_disconnect":
             return self.sessions.disconnect(args["session_id"])
         if name == "remote_session_status":
-            return self.sessions.get(args["session_id"]).status()
+            session = self.sessions.get(args["session_id"])
+            status = session.status()
+            if isinstance(session, SSHSession) and session.client is not None:
+                transport = session.client.get_transport()
+                if transport is None or not transport.is_active() or getattr(session.shell, "closed", False) is True:
+                    self.sessions.disconnect(session.id)
+                    return {**status, "connected": False, "admin_active": False, "transport_lost": True}
+            return status
 
         # Batch execution resolves its own explicit/selected targets and must run before the
         # single-session dispatch below (there is intentionally no ambiguous implicit session).
@@ -3055,6 +3171,50 @@ class App:
             return {"text": text_value, "bytes": len(encoded), "truncated": False}
 
         session = self.sessions.get(args.get("session_id", ""))
+        if name in {"remote_xpra_check", "remote_xpra_install", "remote_xpra_deploy", "remote_xpra_agent",
+                    "remote_xpra_progress", "remote_xpra_tunnel", "remote_xpra_stop", "remote_xpra_native"}:
+            from xpra_support import check_xpra, install_xpra
+            import xpra_deploy
+            import xpra_agent
+
+            if args.get("device_id") != session.device.id or not hmac.compare_digest(
+                str(args.get("panel_token") or "").encode(), session.panel_input_token.encode()
+            ):
+                raise RDAError("请在已连接的设备标签中重新打开远程桌面检测。")
+            if name == "remote_xpra_check":
+                cached = xpra_agent.cached(session, args.get("confirm_serial") is True)
+                if cached:
+                    return cached
+                report = check_xpra(session, confirm_serial=args.get("confirm_serial") is True)
+                return xpra_agent.annotate(session, xpra_deploy.describe(session, report))
+            if name == "remote_xpra_native":
+                import desktop_protocols
+                return desktop_protocols.control(session, args)
+            if name == "remote_xpra_agent":
+                return xpra_agent.start(session, args, self.audit)
+            if name == "remote_xpra_deploy":
+                return xpra_deploy.start(session, args, self.audit)
+            if name == "remote_xpra_progress":
+                return xpra_deploy.progress(session, args.get("job_id"))
+            if name == "remote_xpra_stop":
+                from xpra_service import stop_service
+                result = stop_service(session, args.get("approved"))
+                self.audit.record(name, session.device.id, result)
+                return result
+            if name == "remote_xpra_tunnel":
+                from xpra_tunnel import open_tunnel
+                return open_tunnel(session)
+            plan_id = args.get("plan_id")
+            if args.get("confirmed") is not True or not isinstance(plan_id, str) or not plan_id:
+                raise RDAError("请先检查依赖并确认此设备上的安装命令。")
+            if not session.xpra_install_lock.acquire(blocking=False):
+                raise RDAError("此设备正在安装桌面依赖，请等待安装结束。")
+            try:
+                result = install_xpra(session, plan_id=plan_id)
+                self.audit.record(name, session.device.id, {"session_id": session.id, "state": result["state"]})
+                return xpra_agent.annotate(session, result)
+            finally:
+                session.xpra_install_lock.release()
         if name == "remote_proxy_start":
             if args.get("device_id") and str(args.get("device_id")) != session.device.id:
                 raise RDAError("proxy session does not belong to the selected device")
@@ -3110,6 +3270,15 @@ class App:
                 raise RDAError("only SSH sessions expose a synchronized file workspace")
             path = session.change_directory(args["path"], bool(args.get("sync_shell", True)))
             return {"session_id": session.id, "cwd": path}
+        if name == "remote_workspace_settings":
+            if not isinstance(session, SSHSession) or not hmac.compare_digest(
+                    str(args.get("panel_token") or "").encode(), session.panel_input_token.encode()):
+                raise RDAError("请在已连接的 SSH 面板中操作")
+            from workspace_settings import dispatch
+            return dispatch(session, args, config_dir(), _profile_write_lock)
+        if name == "remote_workbench":
+            import workbench
+            return workbench.inspect(session, args["page"])
         if name == "remote_exec":
             return self._execute_remote_command(session, args)
         if name == "remote_open_shell":
@@ -3320,7 +3489,14 @@ class App:
 
 
 def main() -> int:
-    return mcp_transport.run_stdio(App, iter_requests)
+    from task_panel import TaskPanel
+
+    def create_task():
+        app = App()
+        app._task_panel = TaskPanel(app)
+        return app
+
+    return mcp_transport.run_stdio(create_task, iter_requests)
 
 
 if __name__ == "__main__":

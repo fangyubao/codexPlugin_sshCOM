@@ -2,6 +2,7 @@ import { call, cancelPendingInput, demo, dispatchInteractiveFast } from "../api/
 import { log } from "../workspace.js";
 import { showError } from "../dialogs.js";
 import { state } from "../state.js";
+import { serialReserved } from "./poll.js";
 
 const INTERACTIVE_MAX_IN_FLIGHT = 4;
 const INTERACTIVE_MAX_PENDING_BYTES = 64 * 1024;
@@ -22,6 +23,10 @@ function writeTerminalImmediate(data, options = {}, targetWorkspace = state.acti
     try {
       if (workspace?.session?.session_id !== sessionId && !(workspace === state.activeWorkspace && state.session?.session_id === sessionId)) {
         notifyInteractiveAck(options, false, "终端会话已切换");
+        return false;
+      }
+      if (serialReserved(workspace)) {
+        notifyInteractiveAck(options, false, "远程桌面任务正在使用串口");
         return false;
       }
       const writeArgs = { session_id: sessionId, data: payload };
@@ -181,7 +186,7 @@ function enqueueInteractiveWrite(data, options = {}) {
   if (!workspace) return writeTerminalImmediate(data, options);
   const value = String(data || "");
   const size = value.length;
-  if (workspace.interactiveFailed || !workspace.session) return Promise.resolve(false);
+  if (workspace.interactiveFailed || !workspace.session || serialReserved(workspace)) return Promise.resolve(false);
   if ((workspace.interactiveQueueBytes || 0) + size > INTERACTIVE_MAX_PENDING_BYTES) {
     reportInteractiveFailure(workspace, "终端输入队列已满，请稍候再输入。", true);
     return Promise.resolve(false);

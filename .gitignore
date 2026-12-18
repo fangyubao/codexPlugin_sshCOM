@@ -6,6 +6,13 @@ transfers/
 
 # Local runtime state and credentials (never commit these).
 devices.json
+folders-*.json
+folders-*.lock
+folders-*.tmp
+sync-*.json
+sync-*.lock
+sync-*.tmp
+.rda-tmp-*
 devices.lock
 devices.tmp
 devices.*.tmp
